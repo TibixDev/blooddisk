@@ -7,7 +7,8 @@ pub enum Popup {
     Confirm { request: Removal, ready: bool }
 }
 
-pub fn choose(mut s: State) needs { std.sys.Process, std.sys.Fs } {
+pub fn choose(mut s: State) needs { std.sys.Process, std.sys.Fs, Win32 } {
+    if std.os.target() is .Windows { windows_choose(mut s); return }
     let kde = std.sys.Fs.exists("/usr/bin/kdialog") ?? false
     let cmd = std.sys.command(if kde { "kdialog" } else { "zenity" })
     if kde {
@@ -44,10 +45,11 @@ priv fn show_item(path: str) -> bool needs { std.sys.Process } {
     true
 }
 
-pub fn reveal(mut s: State, id: u64) needs { std.sys.Process, std.sys.Fs } {
+pub fn reveal(mut s: State, id: u64) needs { std.sys.Process, std.sys.Fs, Win32 } {
     if id >= s.tree.nodes.len() { return }
     s.notice = ""
     s.feedback = ""
+    if std.os.target() is .Windows { windows_reveal(mut s, id); return }
     let n = s.tree.nodes[id]
     let folder = if n.kind == .Directory { id } else { n.parent.to_u64() }
     let path = s.tree.path(folder).to_str() catch {
@@ -81,7 +83,7 @@ pub fn copy_path(mut s: State, id: u64) {
     if s.clipboard.is_empty() { s.notice = "Path actions require a UTF-8 name" }
 }
 
-pub fn popup_action(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
+pub fn popup_action(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Process, Win32 } {
     if msg is .Escape || msg is .Dismiss || msg is .Back {
         s.popup = .Closed
         return

@@ -135,7 +135,7 @@ pub fn toolbar(mut v: ui.View<Msg>, s: State, width: f32) {
         v.row("navigation", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
             tool(mut v, s, "back", "Back", .Back, ready && !s.back.is_empty(), .Back)
             tool(mut v, s, "forward", "Forward", .Arrow, ready && !s.forward.is_empty(), .Forward)
-            tool(mut v, s, "parent", "Parent folder", .Up, ready && (s.folder != 0 || s.tree.root != "/"), .Up)
+            tool(mut v, s, "parent", "Parent folder", .Up, ready && (s.folder != 0 || !is_root(s.tree.root)), .Up)
         }
         breadcrumbs(mut v, s, width - 520.0)
         if s.show_progress && s.removal.is_some() {

@@ -102,7 +102,8 @@ pub fn Tree.path(t: Tree, id: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str(t.root)
     while parts.try_pop() is .Some(i) {
-        if out.len() > 0 && out.byte(out.len() - 1) != '/' { out.push_byte('/') }
+        let separator: u8 = if std.os.target() is .Windows { '\\' } else { '/' }
+        if out.len() > 0 && out.byte(out.len() - 1) != separator { out.push_byte(separator) }
         out.push_bytes(t.raw(i))
     }
     move out
@@ -259,10 +260,61 @@ priv fn list_directory(fd: std.os.DirFd, dev: u64, stop: std.sync.Atomic<bool>, 
     move out
 }
 
-priv fn read_job(job: Job, base: std.os.BorrowedDirFd, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter) -> Listing
-    needs { std.os.Libc, std.tasks.Tasks } {
+priv enum ScanRoot { Linux(std.os.BorrowedDirFd), Windows(str) }
+
+// Windows provides allocation, length, attributes and a file ID in the
+// directory records themselves. There is no per-file open or stat call.
+priv fn windows_listing(handle: u64, stop: std.sync.Atomic<bool>, meter: Meter) -> Listing needs { Win32 } {
+    let out = Listing {}
+    let name: [u8; 1024] = [0u8; 1024]
+    let entry = WinEntry {}
+    let count: u64 = 0
+    defer Win32.close(handle)
+    while !stop.load(.Relaxed) {
+        let length = Win32.next(handle, mut entry, mut name)
+        if length <= 0 {
+            if length < 0 { out.failure = -length; out.errors += 1 }
+            break
+        }
+        // Junctions, mount points, symbolic links and cloud placeholders
+        // are leaves. Do not follow them or hydrate their contents.
+        let kind: Kind = if (entry.attributes & 0x400) != 0 { .Link }
+            else if (entry.attributes & 0x10) != 0 { .Directory } else { .File }
+        if kind == .Directory { out.folders += 1 }
+        out.entries.push(Found {
+            disk: entry.disk, apparent: if kind == .Directory { 0 } else { entry.size }
+            offset: out.names.len(), ino: entry.id, length: length.to_u16(), kind
+            shared: kind != .Directory && entry.id != 0
+        })
+        out.names.push_bytes(name[0..length.to_u64()])
+        count += 1
+        if count == 256 { let _ = meter.items.fetch_add(count, .Relaxed); count = 0 }
+    }
+    let _ = meter.items.fetch_add(count, .Relaxed)
+    let _ = meter.folders.fetch_add(out.folders, .Relaxed)
+    move out
+}
+
+priv fn windows_job(root: str, job: Job, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter) -> Listing needs { Win32 } {
+    let dir = WinDirectory {}
+    let code = Win32.open(root, job.path.view_range(0, job.path.len() - 1), mut dir)
+    if code != 0 { return Listing { errors: 1, failure: code } }
+    if dir.volume != dev || (job.ino != 0 && dir.id != job.ino) {
+        Win32.close(dir.handle)
+        return Listing { errors: 1, failure: 1168 }
+    }
+    windows_listing(dir.handle, stop, meter)
+}
+
+priv fn read_job(job: Job, source: ScanRoot, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter) -> Listing
+    needs { std.os.Libc, std.tasks.Tasks, Win32 } {
     if stop.load(.Relaxed) { return Listing {} }
     defer { let _ = meter.finished.fetch_add(1, .Relaxed) }
+    if std.os.target() is .Windows {
+        let .Windows(root) = source else { return Listing { errors: 1 } }
+        return windows_job(root, job, dev, stop, meter)
+    }
+    let .Linux(base) = source else { return Listing { errors: 1 } }
     let fd = base.open_dir_at_nofollow_in(job.path, 0, job.path.len() - 1) catch {
         std.os.Errno { code } => return Listing { errors: 1, failure: code }
     }
@@ -310,7 +362,7 @@ priv fn merge_listing(mut t: Tree, mut pending: Pending, job: Job, batch: Listin
             disk: f.disk, apparent: f.apparent, ino: f.ino
         }
         if n.kind == .Directory {
-            if !pending.dirs.insert(f.ino) { t.skipped += 1; continue }
+            if (!std.os.windows() || f.ino != 0) && !pending.dirs.insert(f.ino) { t.skipped += 1; continue }
             extra += n.disk
             let name = batch.names.view_range(n.offset, n.offset + n.length.to_u64())
             pending.jobs.push(Job { at: t.nodes.len(), path: child_path(job, name), ino: f.ino })
@@ -369,8 +421,8 @@ priv fn take_jobs(mut todo: Pending) -> Vec<Job> {
     move jobs
 }
 
-priv fn read_batch(jobs: Vec<Job>, base: std.os.BorrowedDirFd, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter)
-    -> Vec<Listing> needs { std.os.Libc, std.tasks.Tasks } {
+priv fn read_batch(jobs: Vec<Job>, base: ScanRoot, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter)
+    -> Vec<Listing> needs { std.os.Libc, std.tasks.Tasks, Win32 } {
     std.tasks.par_map_dynamic<Job, Listing>(jobs, 4, |job: Job| -> Listing {
         read_job(job, base, dev, stop, meter)
     })
@@ -390,8 +442,8 @@ priv fn merge_batch(mut t: Tree, mut todo: Pending, jobs: Vec<Job>, results: Vec
     }
 }
 
-priv fn walk(mut t: Tree, mut todo: Pending, base: std.os.BorrowedDirFd, stop: std.sync.Atomic<bool>, meter: Meter)
-    needs { std.os.Libc, std.tasks.Tasks } {
+priv fn walk(mut t: Tree, mut todo: Pending, base: ScanRoot, stop: std.sync.Atomic<bool>, meter: Meter)
+    needs { std.os.Libc, std.tasks.Tasks, Win32 } {
     let dev = t.device
     while !todo.jobs.is_empty() && !stop.load(.Relaxed) {
         let jobs = take_jobs(mut todo)
@@ -411,9 +463,30 @@ priv fn walk(mut t: Tree, mut todo: Pending, base: std.os.BorrowedDirFd, stop: s
 }
 
 pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
-    needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock } {
+    needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, Win32 } {
     let timer = std.time.Timer.start()
     let t = Tree { root: path.clone() }
+    if std.os.target() is .Windows {
+        let dir = WinDirectory {}
+        t.failure = Win32.open(path, "", mut dir)
+        if t.failure != 0 { return move t }
+        t.device = dir.volume
+        t.append(Node { ino: dir.id })
+        let todo = Pending {}
+        let _ = todo.dirs.insert(dir.id)
+        let root = Job { at: 0, ino: dir.id }
+        let listing = windows_listing(dir.handle, stop, meter)
+        let _ = meter.finished.fetch_add(1, .Relaxed)
+        if !stop.load(.Relaxed) {
+            t.nodes.reserve(listing.entries.len())
+            merge_listing(mut t, mut todo, root, listing, meter)
+        }
+        walk(mut t, mut todo, .Windows(path.clone()), stop, meter)
+        t.cancelled = stop.load(.Relaxed)
+        if !t.cancelled { aggregate(mut t) }
+        t.elapsed = timer.elapsed_ns()
+        return move t
+    }
     let rootfd = std.os.DirFd.open_dir_nofollow(path) catch {
         std.os.Errno { code } => { t.failure = code; return move t }
     }
@@ -437,7 +510,7 @@ pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
             merge_listing(mut t, mut todo, root, listing, meter)
         }
     }
-    walk(mut t, mut todo, base, stop, meter)
+    walk(mut t, mut todo, .Linux(base), stop, meter)
     t.cancelled = stop.load(.Relaxed)
     if !t.cancelled { aggregate(mut t) }
     t.elapsed = timer.elapsed_ns()

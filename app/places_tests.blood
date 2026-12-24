@@ -10,7 +10,7 @@ test "mounted disk selection decodes names, filters virtual mounts and preserves
 }
 
 test "Linux reports available space and mounted volumes" {
-    provide { std.sys.Host, Volumes } {
+    provide { std.sys.Host, Volumes, Win32 } {
         let v = mounts()
         assert v.len() > 0
         let stats = capacity("/tmp")
@@ -91,7 +91,7 @@ test "picker history survives rereads and a new choice clears the forward path" 
 }
 
 test "picker history restores pages and clamps them after folders disappear" {
-    provide { std.sys.Host, Volumes } {
+    provide { std.sys.Host, Volumes, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-pages")?
         defer tmp.close_quiet()
         let root = tmp.path()

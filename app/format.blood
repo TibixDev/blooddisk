@@ -1,6 +1,7 @@
 namespace blooddisk
 
 pub fn scan_error(code: i32) -> str {
+    if std.os.target() is .Windows { return windows_error(code) }
     if code == std.os.ENOENT { return "Folder not found" }
     if code == std.os.EACCES || code == std.os.EPERM { return "Permission denied" }
     if code == std.os.ENOTDIR { return "Expected a folder" }

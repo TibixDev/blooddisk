@@ -1,7 +1,7 @@
 namespace blooddisk
 
 test "scan counts hidden files, stops at symlink loops and counts hard links once" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-links")?
         defer temp.close_quiet()
         let p = temp.path()
@@ -31,7 +31,7 @@ test "scan counts hidden files, stops at symlink loops and counts hard links onc
 }
 
 test "sparse files retain separate apparent and allocated sizes with raw filenames" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-raw")?
         defer temp.close_quiet()
         let p = temp.path()
@@ -54,7 +54,7 @@ test "sparse files retain separate apparent and allocated sizes with raw filenam
 }
 
 test "root-relative opens preserve non-UTF-8 directory names" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-raw-dir")?
         defer temp.close_quiet()
         let dir = std.os.DirFd.open_dir(temp.path())?
@@ -73,7 +73,7 @@ test "root-relative opens preserve non-UTF-8 directory names" {
 }
 
 test "missing roots and cancelled walks never report complete snapshots" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-cancel")?
         defer temp.close_quiet()
         let p = temp.path()
@@ -85,7 +85,7 @@ test "missing roots and cancelled walks never report complete snapshots" {
 }
 
 test "workers merge siblings and hard links across directory batches" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-wide")?
         defer temp.close_quiet()
         let p = temp.path()
@@ -119,7 +119,7 @@ test "workers merge siblings and hard links across directory batches" {
 }
 
 test "root-relative opens reach directories beyond the absolute Linux path limit" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-long")?
         defer temp.close_quiet()
         let root = temp.path().clone()
@@ -144,7 +144,7 @@ test "root-relative opens reach directories beyond the absolute Linux path limit
 }
 
 test "parallel metadata lookups retain file sizes and hard-link ownership across chunks" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-dense")?
         defer temp.close_quiet()
         let root = temp.path()

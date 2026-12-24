@@ -3,7 +3,7 @@
 @@ -1229,7 +1229,16 @@
              s->mouse_tracked = false;
              return 0;
- 
+
 -        // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
 +        case WM_XBUTTONDOWN:
 +            (void)push_event_shell(s, (HostEvent){
@@ -30,7 +30,7 @@
 @@ -1245,6 +1254,7 @@
              return 0;
          }
- 
+
 +        case WM_RBUTTONUP:
          case WM_LBUTTONUP: {
              if (GetCapture() == hwnd) ReleaseCapture();

@@ -45,3 +45,7 @@ jobs:
           ./tools/pack-icons
       - name: Check Windows target
         run: blood check app
+      - name: Build BloodDisk
+        run: blood build blooddisk.main -o blooddisk.exe
+      - name: Test the scanner and Direct3D renderer
+        run: ./tools/check-windows.ps1 -Exe ./blooddisk.exe

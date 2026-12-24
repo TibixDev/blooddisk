@@ -8,7 +8,7 @@ priv fn find_path(t: Tree, path: str) -> u64 {
 }
 
 test "context actions use the clicked path and require a second confirmation" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-actions")?
         defer tmp.close_quiet()
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -62,7 +62,7 @@ test "context actions use the clicked path and require a second confirmation" {
 }
 
 test "raw names are never round tripped through replacement characters for actions" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Win32 } {
         let t = Tree { root: "/disk" }
         t.names.push_byte(255)
         t.append(Node {}, 1, 2)
@@ -74,7 +74,7 @@ test "raw names are never round tripped through replacement characters for actio
 }
 
 test "file manager uses the context target and refuses a folder replaced by a file" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-reveal")?
         defer tmp.close_quiet()
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -105,7 +105,7 @@ test "file manager uses the context target and refuses a folder replaced by a fi
 }
 
 test "confirmed permanent deletion removes only the chosen subtree and refreshes its parent" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-delete")?
         defer tmp.close_quiet()
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -144,7 +144,7 @@ test "confirmed permanent deletion removes only the chosen subtree and refreshes
 }
 
 test "deletion unlinks a symlink and a hard link without removing the other names" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-delete-links")?
         defer tmp.close_quiet()
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -167,7 +167,7 @@ test "deletion unlinks a symlink and a hard link without removing the other name
 }
 
 test "unscanned files survive partial deletion and its warning survives the refresh" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-delete-new")?
         defer tmp.close_quiet()
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -212,7 +212,7 @@ test "incomplete branches and skipped descendants block permanent deletion" {
 }
 
 test "a local rescan replaces only the changed subtree and keeps navigation" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-rescan")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -263,7 +263,7 @@ test "a local rescan replaces only the changed subtree and keeps navigation" {
 }
 
 test "after a local refresh hard links still own exactly one copy across branches" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-refresh-links")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -302,7 +302,7 @@ test "a stale or cancelled refresh retains the last complete snapshot" {
 }
 
 test "a new hard link to a cached file does not inflate partial scan totals" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-new-link")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -321,7 +321,7 @@ test "a new hard link to a cached file does not inflate partial scan totals" {
 }
 
 test "a former hard link uses its new size when its last sibling is removed" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-last-link")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -343,7 +343,7 @@ test "a former hard link uses its new size when its last sibling is removed" {
 }
 
 test "full refresh keeps a surviving selection and falls back when a folder disappears" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-refresh-view")?
         defer tmp.close_quiet()
         let root = tmp.path()

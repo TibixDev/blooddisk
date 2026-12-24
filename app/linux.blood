@@ -12,7 +12,7 @@ priv struct FileSystemStat {
 }
 
 pub extern service Volumes {
-    fn stat(path: std.ffi.CStr, mut result: FileSystemStat) -> i32 = "statvfs"
+    @target(os: "linux") fn stat(path: std.ffi.CStr, mut result: FileSystemStat) -> i32 = "statvfs"
 }
 
 @derive(Copy)
@@ -23,7 +23,8 @@ pub struct Capacity {
     pub system: bool = false
 }
 
-pub fn capacity(path: str) -> Capacity needs { Volumes } {
+pub fn capacity(path: str) -> Capacity needs { Volumes, Win32 } {
+    if std.os.target() is .Windows { return windows_space(path) }
     provide { std.mem.Arena } {
         let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed {} => return Capacity {} }
         let st = FileSystemStat {}
@@ -38,9 +39,9 @@ pub fn capacity(path: str) -> Capacity needs { Volumes } {
 
 // On an immutable composefs root, statvfs reports the size of the image
 // metadata. Show the underlying system disk and name it explicitly.
-pub fn result_space(path: str) -> Capacity needs { std.sys.Fs, Volumes } {
+pub fn result_space(path: str) -> Capacity needs { std.sys.Fs, Volumes, Win32 } {
     let space = capacity(path)
-    if space.available != 0 { return space }
+    if std.os.windows() || space.available != 0 { return space }
     let here = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return space }
     let root = std.sys.Fs.stat("/") catch { std.sys.IoError { .. } => return space }
     if here.dev != root.dev { return space }
@@ -60,13 +61,13 @@ pub fn result_space(path: str) -> Capacity needs { std.sys.Fs, Volumes } {
 // One sender per scan. Plasma drops a launcher's progress as soon as its
 // D-Bus sender disconnects, so a series of short-lived CLI calls won't work.
 pub extern service Bus {
-    fn open(mut handle: u64) -> i32 = "sd_bus_open_user"
-    fn emit(handle: u64, path: std.ffi.CStr, interface: std.ffi.CStr, member: std.ffi.CStr,
+    @target(os: "linux") fn open(mut handle: u64) -> i32 = "sd_bus_open_user"
+    @target(os: "linux") fn emit(handle: u64, path: std.ffi.CStr, interface: std.ffi.CStr, member: std.ffi.CStr,
         types: std.ffi.CStr, ...app: std.ffi.CStr, count: u32,
         name: std.ffi.CStr, value_type: std.ffi.CStr, progress: f64,
         visible: std.ffi.CStr, visible_type: std.ffi.CStr, show: i32) -> i32 = "sd_bus_emit_signal"
-    fn flush(handle: u64) -> i32 = "sd_bus_flush"
-    fn close(handle: u64) -> u64 = "sd_bus_flush_close_unref"
+    @target(os: "linux") fn flush(handle: u64) -> i32 = "sd_bus_flush"
+    @target(os: "linux") fn close(handle: u64) -> u64 = "sd_bus_flush_close_unref"
 }
 
 pub linear struct Launcher {
@@ -81,11 +82,16 @@ priv fn publish(handle: u64, fraction: f64, show: i32) -> bool needs { Bus } {
         c"progress", c"d", fraction, c"progress-visible", c"b", show) >= 0 && Bus.flush(handle) >= 0
 }
 
-pub fn Launcher.progress(mut launcher: Launcher, value: f64) needs { Bus } {
+pub fn Launcher.progress(mut launcher: Launcher, value: f64) needs { Bus, Win32 } {
     if launcher.unavailable { return }
     let fraction = std.num.clamp(value, 0.0, 0.99)
     let step = (fraction * 100.0).to_i32()
     if step == launcher.last { return }
+    if std.os.target() is .Windows {
+        windows_progress(step)
+        launcher.last = step
+        return
+    }
     if launcher.handle == 0 {
         let bus: u64 = 0
         if Bus.open(mut bus) < 0 { launcher.unavailable = true; return }
@@ -95,9 +101,11 @@ pub fn Launcher.progress(mut launcher: Launcher, value: f64) needs { Bus } {
     if !publish(launcher.handle, fraction, 1) { launcher.unavailable = true }
 }
 
-pub fn Launcher.finish(move launcher: Launcher) needs { Bus } {
+pub fn Launcher.finish(move launcher: Launcher) needs { Bus, Win32 } {
     match launcher {
-        Launcher { handle, .. } => if handle != 0 {
+        Launcher { handle, last, .. } => if std.os.target() is .Windows {
+            if last >= 0 { windows_progress(-1) }
+        } else if handle != 0 {
             let _ = publish(handle, 0.0, 0)
             let _ = Bus.close(handle)
         }
