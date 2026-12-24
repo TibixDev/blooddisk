@@ -1,0 +1,97 @@
+namespace blooddisk
+
+// A scanned directory already includes all child totals. Restore just its
+// own blocks before computing the totals for the updated tree.
+priv fn directory_blocks(t: Tree, n: Node) -> u64 {
+    let own = n.disk
+    for i in n.first.to_u64()..n.end.to_u64() { own -= t.nodes[i].disk }
+    own
+}
+
+priv fn append_node(mut dest: Tree, source: Tree, id: u64, parent: u32) {
+    let node = source.nodes[id]
+    let index = dest.nodes.len().to_u32()
+    if node.kind == .Directory {
+        node = Node { ino: node.ino, length: node.length, disk: directory_blocks(source, node) }
+    }
+    node.parent = parent
+    node.offset = dest.names.len()
+    dest.names.push_bytes(source.raw(id))
+    if index != 0 {
+        let p = parent.to_u64()
+        if dest.nodes[p].end == 0 { dest.nodes[p].first = index }
+        dest.nodes[p].end = index + 1
+    }
+    dest.nodes.push(node)
+}
+
+priv fn append_issue(mut dest: Tree, issue: Issue, id: u64) {
+    dest.errors += issue.errors
+    dest.skipped += issue.skipped
+    if issue.errors > 0 { dest.nodes[id].status = .Incomplete }
+    dest.issues.push(Issue { directory: id, ..issue })
+}
+
+// A hard link can span the replaced branch and a retained branch. If the
+// name that owned the bytes disappeared, the surviving name now owns them.
+priv fn reconcile_links(mut dest: Tree, sizes: Map<u64, (u64, u64)>) {
+    if sizes.is_empty() { return }
+    let owners: Set<u64> = Set.new()
+    for i in 1..dest.nodes.len() {
+        let n = dest.nodes[i]
+        // An unchanged branch may still describe a formerly single-link file.
+        // Match by inode even when the new link is the first we know about.
+        if n.kind == .Directory { continue }
+        let .Some((disk, apparent)) = sizes.get_cloned(n.ino) else { continue }
+        let first = owners.insert(n.ino)
+        dest.nodes[i].status = if first { .Shared } else { .Duplicate }
+        dest.nodes[i].disk = if first { disk } else { 0 }
+        dest.nodes[i].apparent = if first { apparent } else { 0 }
+        if !first { dest.duplicates += 1 }
+    }
+}
+
+// Only the affected directory was walked on disk. In memory, compact the
+// snapshot in enumeration order so every set of siblings stays contiguous.
+// Remapping parents as we go also discards all descendants of the old branch.
+pub fn replace_branch(old: Tree, at: u64, move fresh: Tree) -> Tree {
+    if at == 0 { return move fresh }
+    let out = Tree { root: old.root.clone(), device: old.device, elapsed: fresh.elapsed }
+    let removed = std.u32.MAX
+    let ids = Vec.filled<u32>(old.nodes.len(), removed)
+    let sizes: Map<u64, (u64, u64)> = Map.new()
+    ids[0] = 0
+    out.nodes.reserve(old.nodes.len() - old.nodes[at].items() + fresh.nodes.len() - 1)
+    out.names.reserve(old.names.len())
+    for i in 0..old.nodes.len() {
+        let n = old.nodes[i]
+        if n.status == .Shared { sizes.insert(n.ino, (n.disk, n.apparent)) }
+        let p = n.parent.to_u64()
+        if p == at || ids[p] == removed { continue }
+        ids[i] = out.nodes.len().to_u32()
+        append_node(mut out, old, i, ids[p])
+    }
+    let branch = ids[at].to_u64()
+    out.nodes[branch].disk = directory_blocks(fresh, fresh.nodes[0])
+    let base = out.nodes.len() - 1
+    for i in 1..fresh.nodes.len() {
+        let n = fresh.nodes[i]
+        // Removing the other name may have reduced the link count to one.
+        // The surviving file can also have changed size since the last scan.
+        if n.status == .Shared || (n.kind != .Directory && n.status == .Normal && sizes.contains(n.ino)) {
+            sizes.insert(n.ino, (n.disk, n.apparent))
+        }
+        let p = n.parent
+        append_node(mut out, fresh, i, if p == 0 { ids[at] } else { base.to_u32() + p })
+    }
+    for issue in old.issues {
+        let slot = ids[issue.directory]
+        if slot != removed && issue.directory != at { append_issue(mut out, issue, slot.to_u64()) }
+    }
+    for issue in fresh.issues {
+        append_issue(mut out, issue, if issue.directory == 0 { branch } else { base + issue.directory })
+    }
+    reconcile_links(mut out, sizes)
+    aggregate(mut out)
+    move out
+}

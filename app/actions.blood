@@ -1,0 +1,125 @@
+namespace blooddisk
+
+@derive(Copy)
+pub enum Popup {
+    Closed
+    Menu { id: u64, x: f32, y: f32 }
+    Confirm { request: Removal, ready: bool }
+}
+
+pub fn choose(mut s: State) needs { std.sys.Process, std.sys.Fs } {
+    let kde = std.sys.Fs.exists("/usr/bin/kdialog") ?? false
+    let cmd = std.sys.command(if kde { "kdialog" } else { "zenity" })
+    if kde {
+        std.sys.arg(mut cmd, "--getexistingdirectory")
+        std.sys.arg(mut cmd, s.picker.path)
+    } else {
+        std.sys.arg(mut cmd, "--file-selection")
+        std.sys.arg(mut cmd, "--directory")
+        std.sys.arg(mut cmd, "--filename=${s.picker.path}/")
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => return
+        std.sys.IoError { .. } => { s.notice = "Install kdialog or zenity to choose a folder"; return }
+    }
+    let path = out.stdout
+    if path.ends_with("\n") { path = path[0..path.len()-1].clone() }
+    if !path.is_empty() { browse(mut s.picker, move path) }
+}
+
+// Ask the desktop to select the file itself, keeping its entire URI in one
+// argument. Managers without FileManager1 can still show the parent folder.
+priv fn show_item(path: str) -> bool needs { std.sys.Process } {
+    let uri = "file://"
+    std.enc.push_percent(mut uri, path, .Path)
+    let cmd = std.sys.command("busctl")
+    cmd.args = [
+        "--user", "--timeout=2s", "call", "org.freedesktop.FileManager1",
+        "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
+        "ShowItems", "ass", "1", move uri, ""
+    ]
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } | std.sys.IoError { .. } => return false
+    }
+    true
+}
+
+pub fn reveal(mut s: State, id: u64) needs { std.sys.Process, std.sys.Fs } {
+    if id >= s.tree.nodes.len() { return }
+    s.notice = ""
+    s.feedback = ""
+    let n = s.tree.nodes[id]
+    let folder = if n.kind == .Directory { id } else { n.parent.to_u64() }
+    let path = s.tree.path(folder).to_str() catch {
+        std.Malformed {} => { s.notice = "The file manager needs a UTF-8 path"; return }
+    }
+    // Never pass a file to xdg-open, even if a scanned directory was replaced.
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => { s.notice = "Folder unavailable. Press F5 to rescan."; return }
+    }
+    if st.kind != .Dir || st.inode != s.tree.nodes[folder].ino || st.dev != s.tree.device {
+        s.notice = "Folder changed. Press F5 to rescan."
+        return
+    }
+    if folder != id {
+        let file = s.tree.path(id).to_str() ?? ""
+        if !file.is_empty() && show_item(file) { return }
+    }
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => { s.notice = "Could not open the file manager"; return }
+        std.sys.IoError { .. } => { s.notice = "Could not start xdg-open"; return }
+    }
+}
+
+pub fn copy_path(mut s: State, id: u64) {
+    if id >= s.tree.nodes.len() { return }
+    s.notice = ""
+    s.feedback = ""
+    s.clipboard = s.tree.path(id).to_str() ?? ""
+    if s.clipboard.is_empty() { s.notice = "Path actions require a UTF-8 name" }
+}
+
+pub fn popup_action(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
+    if msg is .Escape || msg is .Dismiss || msg is .Back {
+        s.popup = .Closed
+        return
+    }
+    match s.popup {
+        .Closed => if msg is .Context { id, x, y } {
+            if id >= s.tree.nodes.len() { return }
+            s.feedback = ""
+            if !std.bytes.is_valid_utf8(s.tree.path(id)) {
+                s.notice = "Path actions require a UTF-8 name"
+                return
+            }
+            s.notice = ""
+            s.popup = .Menu { id, x, y }
+        }
+        .Menu { id, .. } => {
+            if msg is .CopyPath {
+                s.popup = .Closed
+                copy_path(mut s, id)
+            } else if msg is .Reveal {
+                s.popup = .Closed
+                reveal(mut s, id)
+            } else if msg is .AskRemove(kind) && can_remove(s, id) {
+                if kind == .Permanent && !complete_for_delete(s.tree, id) {
+                    s.popup = .Closed
+                    s.notice = INCOMPLETE_DELETE
+                    return
+                }
+                s.popup = .Confirm { request: Removal { id, kind }, ready: false }
+            }
+        }
+        .Confirm { request, ready } => {
+            if msg is .EnableRemoval {
+                s.popup = .Confirm { request, ready: true }
+            } else if ready && msg is .Remove(kind) && kind == request.kind {
+                s.popup = .Closed
+                if can_remove(s, request.id) { s.removal = .Some(request) }
+            }
+        }
+    }
+}

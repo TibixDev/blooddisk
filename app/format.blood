@@ -1,0 +1,49 @@
+namespace blooddisk
+
+pub fn scan_error(code: i32) -> str {
+    if code == std.os.ENOENT { return "Folder not found" }
+    if code == std.os.EACCES || code == std.os.EPERM { return "Permission denied" }
+    if code == std.os.ENOTDIR { return "Expected a folder" }
+    if code == std.os.ENAMETOOLONG { return "Path too long" }
+    if code == std.os.ELOOP { return "Too many symbolic links" }
+    if code == std.os.EMFILE { return "Too many open files" }
+    if code == std.os.EIO { return "Disk read error" }
+    "Could not read folder (error $code)"
+}
+
+pub fn format_size(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let index: u64 = 1
+    let scale: u64 = 1024
+    while index < 6 && n / scale >= 1024 { scale *= 1024; index += 1 }
+    let tenth = (n % scale * 10 + scale / 2) / scale
+    let whole = n / scale + tenth / 10
+    if whole == 1024 && index < 6 { return "1.0 ${units[index + 1]}" }
+    "$whole.${tenth % 10} ${units[index]}"
+}
+
+pub fn grouped(n: u64) -> str {
+    let raw = "$n"
+    let text = ""
+    for i in 0..raw.len() {
+        if i != 0 && (raw.len() - i) % 3 == 0 { text.push(",") }
+        text.push(raw[i..i+1])
+    }
+    move text
+}
+
+pub fn percent(n: u64, total: u64) -> str {
+    if total == 0 || n == 0 { return "0%" }
+    if n >= total { return "100%" }
+    let tenth = (n.to_f64() / total.to_f64() * 1000.0 + 0.5).to_u64()
+    if tenth == 0 { return "<0.1%" }
+    if tenth >= 1000 { return ">99.9%" }
+    "${tenth / 10}.${tenth % 10}%"
+}
+
+pub fn elapsed(ns: u64) -> str {
+    if ns < 1000000 { return "<1 ms" }
+    if ns < 1000000000 { return "${ns / 1000000} ms" }
+    "${ns / 1000000000}.${ns / 100000000 % 10} s"
+}

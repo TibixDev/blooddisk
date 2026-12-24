@@ -1,0 +1,335 @@
+namespace blooddisk
+
+pub enum Msg {
+    Browse(str), Start, Dialog, Hidden
+    Context { id: u64, x: f32, y: f32 }, Dismiss, CopyPath, ClearFeedback
+    AskRemove(RemovalKind), EnableRemoval, Remove(RemovalKind)
+    Tick, Cancel, Quit, Choose, Reveal, Refresh, Up, Back, Forward, Visit(u64), Problems
+    Metric(bool), Nested, Largest(bool), Search, CloseSearch, FocusSearch, Filter(str), Page(u64), Escape
+    Expand(u64), Rest { parent: u64, limit: u64 }
+}
+
+priv fn request(mut s: State, move path: str) {
+    if path.is_empty() || s.scanning { return }
+    s.branch = REST
+    s.target = move path
+    s.pending = true
+    s.notice = ""
+}
+
+priv fn pick(mut s: State, move msg: Msg) needs { std.sys.Process, std.sys.Fs, Volumes } {
+    s.notice = ""
+    match move msg {
+        .Browse(path) => browse(mut s.picker, move path)
+        .Dialog | .Choose => choose(mut s)
+        .Hidden => {
+            s.picker.hidden = !s.picker.hidden
+            let path = s.picker.path.clone()
+            browse(mut s.picker, move path)
+        }
+        .Page(i) => if i * PAGE < s.picker.folders.len() { s.picker.page = i }
+        .Back => history(mut s.picker, false)
+        .Forward => history(mut s.picker, true)
+        .Up => {
+            let path = std.path.parent(s.picker.path) ?? "/"
+            browse(mut s.picker, move path)
+        }
+        .Refresh => {
+            let path = s.picker.path.clone()
+            show_picker(mut s.picker, move path)
+        }
+        .Start => if s.picker.error.is_empty() {
+            let path = s.picker.path.clone()
+            request(mut s, move path)
+        }
+        .Escape => if !s.tree.nodes.is_empty() { s.picker.visible = false }
+        _ => {}
+    }
+}
+
+priv fn close_search(mut s: State) {
+    s.filtering = false
+    if !s.query.is_empty() {
+        s.query = ""
+        refresh_rows(mut s)
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, Volumes } {
+    if msg is .Quit { c.quit(); return }
+    if msg is .ClearFeedback { s.feedback = ""; return }
+    if s.scanning || s.removal.is_some() {
+        if (s.scanning || s.deleting()) && (msg is .Cancel || msg is .Escape) { s.cancel = true }
+        return
+    }
+    if s.pending { return }
+    if s.picker.visible { pick(mut s, move msg); return }
+    if !(s.popup is .Closed) || msg is .Context { .. } {
+        popup_action(mut s, move msg)
+        return
+    }
+    if msg is .Choose {
+        let path = if s.tree.nodes.is_empty() { s.picker.home.clone() } else { s.tree.path(s.folder).to_str() ?? s.picker.home.clone() }
+        s.notice = ""
+        show_picker(mut s.picker, move path)
+        return
+    }
+    if msg is .Refresh {
+        let path = if s.tree.nodes.is_empty() { s.target.clone() } else { s.tree.root.clone() }
+        request(mut s, move path)
+        return
+    }
+    if s.tree.nodes.is_empty() { return }
+    match move msg {
+        .Visit(i) => visit(mut s, i)
+        .Expand(i) => {
+            let page = s.page
+            if !s.expanded.remove(i) { let _ = s.expanded.insert(i) }
+            refresh_rows(mut s, page)
+        }
+        .Rest { parent, limit } => {
+            visit(mut s, parent)
+            s.remainder = limit
+            refresh_rows(mut s)
+        }
+        .Back => if s.back.try_pop() is .Some(i) {
+            s.forward.push(s.folder)
+            s.folder = i
+            refresh_view(mut s)
+        }
+        .Forward => if s.forward.try_pop() is .Some(i) {
+            s.back.push(s.folder)
+            s.folder = i
+            refresh_view(mut s)
+        }
+        .Up => {
+            if s.folder > 0 { visit(mut s, s.tree.nodes[s.folder].parent.to_u64()) }
+            else if s.tree.root != "/" { request(mut s, std.path.parent(s.tree.root) ?? "/") }
+        }
+        .Metric(apparent) => {
+            if apparent == s.apparent { return }
+            s.apparent = apparent
+            rebuild_results(mut s)
+        }
+        .Nested => s.nested = !s.nested
+        .Problems => s.problems = !s.problems
+        .Largest(show) => {
+            if show == s.largest && s.remainder == 0 { return }
+            s.largest = show
+            s.remainder = 0
+            s.selected = s.folder
+            refresh_rows(mut s)
+        }
+        .Search => {
+            s.problems = false
+            s.filtering = true
+            c.after(std.time.millis(1), .FocusSearch)
+        }
+        .CloseSearch => close_search(mut s)
+        .FocusSearch => if s.filtering {
+            c.focus(ui.key("window").child("root").child("workspace").child("list-panel").child("find").child("query"))
+        }
+        .Filter(text) => if s.filtering && text != s.query {
+            s.query = move text
+            s.selected = s.folder
+            refresh_rows(mut s)
+        }
+        .CopyPath => {
+            let id = s.selected
+            copy_path(mut s, id)
+        }
+        .Page(page) => if page * PAGE < s.rows().len() { s.page = page }
+        .Reveal => {
+            let id = s.selected
+            reveal(mut s, id)
+        }
+        .Escape => {
+            if s.problems { s.problems = false; return }
+            s.notice = ""
+            s.selected = s.folder
+            if s.filtering { close_search(mut s) }
+            else if s.remainder > 0 { s.remainder = 0; refresh_rows(mut s) }
+        }
+        _ => {}
+    }
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window_with(0, "BloodDisk", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(1240.0, 800.0)
+            min: .Some(ui.app.Size.new(760.0, 490.0))
+        }
+        capacity: 2048
+    })
+    if s.scanning || s.removal.is_some() { sh.every("progress", std.time.millis(24), .Tick) }
+    else if !s.feedback.is_empty() { sh.every("feedback", std.time.millis(2200), .ClearFeedback) }
+    // The confirmation may open directly under the menu click. Keep it
+    // inactive through the toolkit's double-click interval.
+    if s.popup is .Confirm { ready: false, .. } {
+        sh.every("confirm", std.time.millis(400), .EnableRemoval)
+    }
+}
+
+priv fn turn(mut r: ui.app.Runner<u8, Msg>, mut s: State) -> bool
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, Volumes } {
+    if !r.is_open(0) {
+        shell(s, mut r.sh)
+        r.reconcile_windows()
+        if r.open_error_count() > 0 { return false }
+        let _ = r.with_window(0, |mut win| {
+            load_fonts(mut win)
+            load_icons(mut win, mut s.art)
+        })
+    }
+    let alive = r.next(mut s, shell, draw, |mut state, move msg, mut cmds| {
+        update(mut state, move msg, mut cmds)
+    })
+    // Shell.on_change also dispatches for every size change. That turns
+    // viewport updates into animated messages, so the panels chase the edge.
+    // Only invalidate when focus actually changes something on screen.
+    let focused = r.is_focused(0)
+    if alive && focused != s.focused {
+        s.focused = focused
+        if !focused && s.popup is .Menu { .. } {
+            s.popup = .Closed
+            r.invalidate_all()
+        }
+        if focused && !s.scanning && !s.tree.nodes.is_empty() {
+            s.space = result_space(s.tree.root)
+            r.invalidate_all()
+        }
+    }
+    if alive && !s.clipboard.is_empty() {
+        let copied = false
+        let _ = r.with_window(0, |mut win| { copied = win.clipboard_write(s.clipboard) })
+        s.clipboard = ""
+        if copied { s.feedback = "Path copied" }
+        else { s.notice = "Clipboard unavailable" }
+        r.invalidate_all()
+    }
+    alive && r.open_error_count() == 0
+}
+
+// Give the worker read access to the snapshot without copying it. The
+// progress screen needs just the selected path, count and operation.
+priv fn run_removal(mut r: ui.app.Runner<u8, Msg>, mut s: State, request: Removal) -> bool
+    needs { ui.WindowHost, std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.Fs, Volumes } {
+    let tree = std.mem.replace(mut s.tree, Tree { root: "" })
+    s.target = tree.path(request.id).to_str() ?? ""
+    let node = tree.nodes[request.id]
+    s.progress = Progress { prior_items: if node.kind == .Directory { node.items() + 1 } else { 1 } }
+    let removed = std.sync.Atomic.new<u64>(0)
+    let stop = std.sync.Atomic.new(s.cancel)
+    let done = std.sync.Latch.new(1)
+    let live = true
+    let error = scope {
+        let job = fork {
+            let result = remove_item(tree, request, stop, removed)
+            done.count_down()
+            move result
+        }
+        // Avoid flashing the progress screen for a single quick unlink.
+        if std.tasks.Tasks.width() > 1 && !done.wait_timeout(std.time.millis(24)) {
+            s.show_progress = true
+            r.invalidate_all()
+            while !done.try_wait() {
+                s.progress.items = removed.load(.Relaxed)
+                s.progress.tick += 1
+                live = turn(mut r, mut s)
+                if !live || s.cancel { stop.store(true, .Relaxed); break }
+            }
+        }
+        job.join_ok()
+    }
+    s.tree = move tree
+    finish_removal(mut s, request, move error, removed.load(.Relaxed))
+    r.invalidate_all()
+    live
+}
+
+priv fn run_scan(mut r: ui.app.Runner<u8, Msg>, mut s: State, render: bool) -> bool
+    needs { ui.WindowHost, std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Fs, Volumes, Bus } {
+    let live = true
+    s.pending = false
+    s.scanning = true
+    let root = if s.branch != REST { s.target.clone() } else { std.sys.Fs.resolve(s.target) ?? s.target.clone() }
+    // Keep results in place for fast refreshes. A slow walk still gets
+    // a cancellable progress view and taskbar updates.
+    let started = std.time.Timer.start()
+    s.show_progress = s.picker.visible || s.tree.nodes.is_empty() || (s.branch == REST && s.tree.root != root)
+    s.progress = Progress {}
+    if s.branch != REST {
+        s.progress.prior_items = s.tree.nodes[s.branch].items()
+    } else if s.tree.root == root && s.tree.nodes.len() > 1 {
+        s.progress.prior_items = s.tree.nodes.len() - 1
+    } else { s.progress.used = disk_estimate(root) }
+    let launcher = Launcher {}
+    defer Launcher.finish(move launcher)
+    let stop = std.sync.Atomic.new(false)
+    let meter = Meter {}
+    let done = std.sync.Atomic.new(false)
+    // The UI thread owns all navigation. The worker publishes just a
+    // few counters until its complete, consistent snapshot can be moved in.
+    scope {
+        let job = fork {
+            let result = scan(root, stop, meter)
+            done.store(true, .Release)
+            move result
+        }
+        r.invalidate_all()
+        // A one-thread pool may leave the fork queued until join.
+        let can_poll = !render && std.tasks.Tasks.width() > 1
+        while can_poll && !done.load(.Acquire) {
+            if !s.show_progress && started.elapsed_ns() >= 140000000 { s.show_progress = true }
+            s.progress.read(meter)
+            if s.show_progress { launcher.progress(s.progress.fraction()) }
+            live = turn(mut r, mut s)
+            if !live || s.cancel { stop.store(true, .Relaxed); break }
+        }
+        accept_scan(mut s, job.join_ok())
+    }
+    if !live { return false }
+    if !s.tree.nodes.is_empty() { s.space = result_space(s.tree.root) }
+    r.invalidate_all()
+    true
+}
+
+priv fn desktop(move path: str, move home: str, mark: Icon, render: bool) -> u8
+    needs { ui.WindowHost, std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Stdio, Volumes, Bus } {
+    let r = ui.app.Runner.open<u8, Msg>()
+    defer r.close()
+    let s = State { tree: Tree { root: "" }, target: move path }
+    s.art.mark = mark
+    s.picker.home = move home
+    if s.target.is_empty() {
+        s.pending = false
+        let start = s.picker.home.clone()
+        show_picker(mut s.picker, move start)
+    }
+    loop {
+        if s.removal is .Some(request) && !run_removal(mut r, mut s, request) { break }
+        if s.pending && !run_scan(mut r, mut s, render) { break }
+        if !turn(mut r, mut s) { break }
+    }
+    if r.open_error_count() > 0 {
+        std.sys.Stdio.eprintln("BloodDisk could not open a window. Check Wayland or X11 and Vulkan.")
+        return 2
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, Volumes, Bus } {
+        let home = std.sys.Env.var("HOME") ?? "/"
+        match parse_args(std.os.args()) {
+            .Help => { std.sys.Stdio.eprintln(USAGE); 0 }
+            .Invalid(reason) => { std.sys.Stdio.eprintln("$reason\n$USAGE"); 2 }
+            .Scan(path) => {
+                let root = if path.is_empty() { home.clone() } else { path.clone() }
+                summary(std.sys.Fs.resolve(root) ?? root.clone())
+            }
+            .Open { path, mark, render } => desktop(move path, std.sys.Fs.resolve(home) ?? home.clone(), mark, render)
+        }
+    }
+}

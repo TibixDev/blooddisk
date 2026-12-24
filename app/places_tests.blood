@@ -1,0 +1,113 @@
+namespace blooddisk
+
+test "mounted disk selection decodes names, filters virtual mounts and preserves subvolumes" {
+    let text = "1 0 0:42 / / ro - overlay composefs ro\n2 1 0:36 /home /var/home rw shared:3 - btrfs /dev/nvme0n1p3 rw,subvol=/home\n3 1 0:36 /home/some /backup rw - btrfs /dev/nvme0n1p3 rw,subvol=/home\n4 1 0:12 / /proc rw - proc proc rw\n5 1 8:16 / /media/Big\\040Disk rw shared:65 master:2 - ext4 /dev/sdb rw\n6 1 8:16 / /alias rw - ext4 /dev/sdb rw\n"
+    let v = parse_volumes(text)
+    assert v.len() == 3
+    assert v[0].name == "Big Disk" && v[0].path == "/media/Big Disk" && v[0].whole
+    assert v[1].path == "/var/home" && !v[1].whole
+    assert v[2].path == "/" && !v[2].whole
+}
+
+test "Linux reports available space and mounted volumes" {
+    provide { std.sys.Host, Volumes } {
+        let v = mounts()
+        assert v.len() > 0
+        let stats = capacity("/tmp")
+        assert stats.total > 0 && stats.used + stats.available <= stats.total
+        assert capacity("/missing-blooddisk-path").total == 0
+    }
+}
+
+test "browsing reads one level without scanning files and can reveal dot folders" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-picker")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/photos/2026")?
+        std.sys.Fs.make_dir_all("$root/.private")?
+        std.sys.write_text("$root/readme", "hello")?
+        let p = Picker {}
+        browse(mut p, root.clone())
+        assert p.folders.len() == 1 && p.folders[0] == "photos"
+        p.hidden = true
+        browse(mut p, root.clone())
+        assert p.folders.len() == 2 && p.folders[0] == ".private"
+        browse(mut p, "$root/photos")
+        assert p.folders[0] == "2026"
+        browse(mut p, "$root/missing")
+        assert !p.error.is_empty() && p.folders.is_empty()
+    }
+}
+
+test "btrfs mounts share one gauge but keep their scan paths" {
+    let text = "2 1 0:36 /home /var/home rw - btrfs /dev/disk1 rw,subvol=/home\n3 1 0:48 /var /var rw - btrfs /dev/disk1 rw,subvol=/var\n4 1 8:16 / /media/USB rw - ext4 /dev/sdb rw"
+    let v = parse_volumes(text)
+    let groups = volume_groups(v)
+    assert groups.len() == 2 && groups[1].len() == 2
+    assert v[groups[1][0]].path == "/var/home" && v[groups[1][1]].path == "/var"
+}
+
+test "Lucide and the three app marks rasterize with antialiased edges" {
+    let icons: Vec<Icon> = [.Copy, .Trash, .Scan, .Home, .Disk, .Folder, .Stack, .Orbit, .Tiles]
+    for glyph in icons {
+        let image = svg.render(icon_svg(glyph), 34, 34)?
+        let solid = false
+        let smooth = false
+        for i in 0..1156u64 {
+            let alpha = image.pixels[i * 4 + 3]
+            if alpha == 255 { solid = true }
+            if alpha > 0 && alpha < 255 { smooth = true }
+        }
+        assert solid && smooth
+    }
+}
+
+
+test "picker history survives rereads and a new choice clears the forward path" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-history")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/photos/trip")?
+        std.sys.Fs.make_dir_all("$root/music")?
+        let p = Picker {}
+        browse(mut p, root.clone())
+        browse(mut p, "$root/photos")
+        browse(mut p, "$root/photos/trip")
+        history(mut p, false)
+        assert p.path == "$root/photos" && p.forward.len() == 1
+        browse(mut p, "$root/photos")
+        history(mut p, true)
+        assert p.path == "$root/photos/trip" && p.forward.is_empty()
+        history(mut p, false)
+        history(mut p, false)
+        assert p.path == root && p.back.is_empty()
+        browse(mut p, "$root/music")
+        assert p.forward.is_empty() && p.back.len() == 1
+        history(mut p, true)
+        assert p.path == "$root/music"
+    }
+}
+
+test "picker history restores pages and clamps them after folders disappear" {
+    provide { std.sys.Host, Volumes } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-pages")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        for i in 0..PAGE { std.sys.Fs.make_dir_all("$root/dir$i")? }
+        std.sys.Fs.make_dir_all("$root/last")?
+        let p = Picker { visible: true }
+        browse(mut p, root.clone())
+        p.page = 1
+        browse(mut p, "$root/last")
+        history(mut p, false)
+        assert p.path == root && p.page == 1
+        show_picker(mut p, root.clone())
+        assert p.page == 1
+        history(mut p, true)
+        std.sys.Fs.remove_tree("$root/dir0")?
+        history(mut p, false)
+        assert p.path == root && p.page == 0
+    }
+}

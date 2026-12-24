@@ -1,0 +1,74 @@
+namespace blooddisk
+
+pub const USAGE: str = "Usage: blooddisk [--icon=stack|orbit|tiles] [DIRECTORY]\n       blooddisk --scan [DIRECTORY]"
+
+pub enum Command {
+    Open { path: str, mark: Icon, render: bool }
+    Scan(str)
+    Help
+    Invalid(str)
+}
+
+pub fn parse_args(args: Vec<str>) -> Command {
+    let path = ""
+    let mark: Icon = .Stack
+    let render = false
+    let cli = false
+    let options = true
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !options || !a.starts_with("-") {
+            if a.is_empty() { return .Invalid("Directory cannot be empty") }
+            if !path.is_empty() { return .Invalid("Choose one directory at a time") }
+            path = a.clone()
+            continue
+        }
+        match a {
+            "--" => options = false
+            "-h" | "--help" => return .Help
+            "--scan" => cli = true
+            "--icon=stack" => mark = .Stack
+            "--icon=orbit" => mark = .Orbit
+            "--icon=tiles" => mark = .Tiles
+            // Blood's window host reads these from the original argument list.
+            "--headless-render" | "--frames" => {
+                if i == args.len() || args[i].is_empty() || args[i].starts_with("--") {
+                    return .Invalid("$a requires a value")
+                }
+                if a == "--headless-render" { render = true }
+                else if (std.num.parse_u64(args[i]) ?? 0) == 0 { return .Invalid("--frames needs a positive number") }
+                i += 1
+            }
+            _ => return .Invalid("Unknown option: $a")
+        }
+    }
+    if cli { return .Scan(move path) }
+    .Open { path: move path, mark, render }
+}
+
+pub fn summary(path: str) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+    let stop = std.sync.Atomic.new(false)
+    let meter = Meter {}
+    let t = scan(path, stop, meter)
+    if t.failure != 0 {
+        std.sys.Stdio.eprintln("${scan_error(t.failure)}  ·  ${display_text(path)}")
+        return 1
+    }
+    let n = t.nodes[0]
+    let report = "disk=${n.disk} apparent=${n.apparent} files=${n.files} dirs=${n.dirs} links=${n.links} special=${n.special} errors=${t.errors} skipped=${t.skipped} duplicates=${t.duplicates} ns=${t.elapsed}\n"
+    std.sys.Stdio.write_out(report) catch { std.sys.IoError { .. } => return 1 }
+    if t.errors > 0 { 1 } else { 0 }
+}
+
+test "command line distinguishes a scan path from window host arguments" {
+    assert parse_args([]) is .Open { path, .. } && path.is_empty()
+    assert parse_args(["--icon=tiles", "/tmp"]) is .Open { mark: .Tiles, path, .. } && path == "/tmp"
+    assert parse_args(["--scan", "--", "-data"]) is .Scan(path) && path == "-data"
+    assert parse_args(["--headless-render", "out.png", "--frames", "3", "/data"]) is .Open { path, render, .. } && render && path == "/data"
+    assert parse_args(["--headless-render"]) is .Invalid(_)
+    assert parse_args(["--frames", "abc"]) is .Invalid(_)
+    assert parse_args(["folder", "second"]) is .Invalid(_)
+    assert parse_args(["--icon=unknown"]) is .Invalid(_)
+}

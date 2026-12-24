@@ -1,0 +1,6 @@
+.blood/
+.deps/
+/blooddisk
+/blooddisk-dev
+/pkg/
+/app/svg_sources.blood

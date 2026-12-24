@@ -1,0 +1,279 @@
+namespace blooddisk
+
+pub fn tool(mut v: ui.View<Msg>, s: State, key: str, description: str, glyph: Icon, enabled: bool, move msg: Msg) {
+    let st = if enabled {
+        v.style(ui.Style { radius: 6.0, hover_bg: .Some(color(ACTIVE)), pressed_bg: .Some(color(LINE)) })
+    } else { ui.StyleId.none() }
+    v.row(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        icon(mut v, s, "glyph", glyph, color(if enabled { INK } else { DISABLED }))
+    }
+    if enabled { v.on_click(move msg) }
+    v.describe(if enabled { 0 } else { ui.DISABLED }, description)
+}
+
+pub fn pagination(mut v: ui.View<Msg>, s: State, page: u64, count: u64, top: bool) {
+    if count <= PAGE { return }
+    let start = page * PAGE
+    let end = std.num.min(start + PAGE, count)
+    let of = if top { "of top" } else { "of" }
+    rule(mut v, "divider")
+    v.row("pagination", ui.Box { h: .Fixed(40.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center }) { mut v =>
+        let caption = "${grouped(start + 1)}–${grouped(end)} $of ${grouped(count)}"
+        label(mut v, "page", caption, 12.0, ui.FACE_MEDIUM, MUTED)
+        v.space()
+        let prev = if page == 0 { 0 } else { page - 1 }
+        tool(mut v, s, "prev", "Previous page", .Back, page > 0, .Page(prev))
+        tool(mut v, s, "next", "Next page", .Arrow, end < count, .Page(page + 1))
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ActionStyle { Primary, Secondary, Disabled }
+
+pub fn action(mut v: ui.View<Msg>, s: State, key: str, glyph: Icon, title: str,
+    style: ActionStyle, move msg: Msg) {
+    let enabled = style != .Disabled
+    let primary = style == .Primary
+    let st = if enabled {
+        v.style(ui.Style {
+            radius: 7.0, bg: .Some(color(if primary { 0xd93651 } else { ACTIVE }))
+            hover_bg: .Some(color(if primary { 0xe5425c } else { 0x404452 }))
+            pressed_bg: .Some(color(if primary { 0xca384d } else { 0x272a33 }))
+        })
+    } else { fill(mut v, HOVER, 7.0) }
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed(36.0), pad: ui.Insets.xy(14.0, 0.0), gap: 8.0, align: .Center, style: st
+    }) { mut v =>
+        icon(mut v, s, "glyph", glyph, color(WHITE))
+        label(mut v, "title", title, 13.0, ui.FACE_SEMIBOLD, WHITE)
+    }
+    if enabled { v.on_click(move msg) }
+    else { v.describe(ui.DISABLED, title) }
+}
+
+priv fn tab(mut v: ui.View<Msg>, key: str, title: str, width: f32, active: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(WHITE, 0.045)), radius: 6.0
+    })
+    v.row(key, ui.Box {
+        w: .Fixed(width), h: .Fixed(30.0), align: .Center, justify: .Center, style: st
+    }) { mut v =>
+        label(mut v, "title", title, 13.0, ui.FACE_MEDIUM, if active { WHITE } else { MUTED })
+    }
+    v.on_click(move msg)
+    v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title)
+}
+
+// Only the selection background moves. The labels and hit areas stay put.
+pub fn tabs(mut v: ui.View<Msg>, first: str, second: str, right: bool, move a: Msg, move b: Msg) {
+    let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    let w1 = v.measure_text(first, font) + 24.0
+    let w2 = v.measure_text(second, font) + 24.0
+    v.stack("segments", ui.Box { w: .Fixed(w1 + w2 + 2.0), h: .Fixed(30.0) }) { mut v =>
+        v.row("rail", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.spacer("leading", .Fixed(if right { w1 + 2.0 } else { 0.0 }), .Fill)
+            let plate = v.style(ui.Style {
+                radius: 6.0, bg: .Some(color(ACTIVE)), transition: .Curve(ui.motion.SWIFT.enter)
+            })
+            v.rect("indicator", ui.Box { w: .Fixed(if right { w2 } else { w1 }), h: .Fill, style: plate })
+            v.spring_size()
+        }
+        v.row("choices", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            tab(mut v, "first", first, w1, !right, move a)
+            tab(mut v, "second", second, w2, right, move b)
+        }
+    }
+}
+
+priv fn breadcrumbs(mut v: ui.View<Msg>, s: State, width: f32) {
+    let box = v.style(ui.Style { clip_children: true })
+    v.row("path", ui.Box { h: .Fixed(36.0), style: box, align: .Center, gap: 2.0 }) { mut v =>
+        icon(mut v, s, "drive", .Disk, color(MUTED))
+        if s.show_progress || s.tree.nodes.is_empty() {
+            path_label(mut v, "target", display_text(s.target), width - 35.0, 13.0, INK)
+        } else {
+            // Fit from the active folder toward the root. Give leftover
+            // space to a shortened ancestor, keeping it clickable.
+            let crumbs: Vec<(u64, f32)> = []
+            let left = width - 27.0
+            let at = s.folder
+            loop {
+                let room = left - (if at == 0 { 14.0 } else { 36.0 })
+                if !crumbs.is_empty() && room < 42.0 { break }
+                let name = s.tree.label(at)
+                let measured = v.measure_text(name, text_font(name, 13.0, ui.FACE_MEDIUM))
+                crumbs.push((at, room))
+                left = room - measured
+                if at == 0 || left <= 0.0 { break }
+                at = s.tree.nodes[at].parent.to_u64()
+            }
+            while crumbs.try_pop() is .Some((i, room)) {
+                if i != 0 { icon(mut v, s, "arrow$i", .Arrow, color(DIM)) }
+                let st = v.style(ui.Style { hover_bg: .Some(color(HOVER)), radius: 5.0 })
+                v.row_at("crumb", i, ui.Box {
+                    w: .Hug, h: .Fixed(30.0), pad: ui.Insets.xy(6.0, 0.0), align: .Center, style: st
+                }) { mut v =>
+                    path_label(mut v, "name", s.tree.label(i), room, 13.0, if i == s.folder { WHITE } else { MUTED })
+                }
+                v.on_click(.Visit(i))
+                context_target(mut v, i)
+            }
+        }
+    }
+}
+
+pub fn toolbar(mut v: ui.View<Msg>, s: State, width: f32) {
+    let bar = fill(mut v, BAR, 0.0)
+    let ready = !s.show_progress && !s.tree.nodes.is_empty()
+    v.row("toolbar", ui.Box { h: .Fixed(66.0), pad: ui.Insets.xy(24.0, 0.0), gap: 14.0, align: .Center, style: bar }) { mut v =>
+        v.row("identity", ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            logo(mut v, s, 34.0)
+            label(mut v, "brand", "BloodDisk", 20.0, ui.FACE_BOLD, WHITE)
+        }
+        divider(mut v, "divide", 26.0)
+        v.row("navigation", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            tool(mut v, s, "back", "Back", .Back, ready && !s.back.is_empty(), .Back)
+            tool(mut v, s, "forward", "Forward", .Arrow, ready && !s.forward.is_empty(), .Forward)
+            tool(mut v, s, "parent", "Parent folder", .Up, ready && (s.folder != 0 || s.tree.root != "/"), .Up)
+        }
+        breadcrumbs(mut v, s, width - 520.0)
+        if s.show_progress && s.removal.is_some() {
+            if s.deleting() {
+                action(mut v, s, "stop", .Close, "Stop", .Secondary, .Cancel)
+            }
+        } else if s.show_progress {
+            action(mut v, s, "cancel", .Close, "Cancel", .Secondary, .Cancel)
+        } else {
+            tool(mut v, s, "rescan", "Rescan", .Refresh, true, .Refresh)
+            action(mut v, s, "choose", .Pick, "New scan", .Primary, .Choose)
+        }
+    }
+}
+
+priv fn metric(mut v: ui.View<Msg>, key: str, value: str, title: str, pt: f32) {
+    v.col(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        label(mut v, "value", value, pt, ui.FACE_SEMIBOLD, WHITE)
+        label(mut v, "title", title, 12.5, ui.FACE_MEDIUM, MUTED)
+    }
+}
+
+priv fn disk_gauge(mut v: ui.View<Msg>, s: State, w: f32) {
+    let disk = s.space
+    v.col("capacity", ui.Box { w: .Fixed(w), gap: 5.0 }) { mut v =>
+        if disk.total == 0 {
+            label(mut v, "title", "Free space", 14.0, ui.FACE_SEMIBOLD, WHITE)
+            label(mut v, "value", "Unavailable", 12.0, ui.FACE_MEDIUM, MUTED)
+            return
+        }
+        v.row("top", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+            icon(mut v, s, "drive", .Disk, color(MUTED))
+            label(mut v, "free", "${format_size(disk.available)} free", if w < 160.0 { 13.0 } else { 15.0 }, ui.FACE_SEMIBOLD, WHITE)
+        }
+        capacity_bar(mut v, w, disk)
+        let title = if disk.system { "System disk" } else { "Volume" }
+        label(mut v, "total", "$title  ·  ${format_size(disk.total)}", if w < 160.0 { 11.0 } else { 12.0 }, ui.FACE_MEDIUM, MUTED)
+    }
+}
+
+pub fn metrics(mut v: ui.View<Msg>, s: State, width: f32) {
+    let n = s.tree.nodes[s.folder]
+    let compact = width < 1040.0
+    let gap: f32 = if width < 910.0 { 10.0 } else if compact { 17.0 } else { 25.0 }
+    let pt: f32 = if width < 910.0 { 19.0 } else if compact { 22.0 } else { 27.0 }
+    let gauge: f32 = if width < 910.0 { 144.0 } else if compact { 165.0 } else { 190.0 }
+    let font = ui.Font.sized(pt, ui.FACE_SEMIBOLD)
+    let size = format_size(bytes(n, s.apparent))
+    let files = grouped(n.files.to_u64())
+    let dirs = grouped(n.dirs.to_u64())
+    let links = grouped(n.links.to_u64())
+    let left = v.measure_text(size, font) + v.measure_text(files, font) + v.measure_text(dirs, font)
+    let spare = width - left - 230.0 - gauge - 7.0 * gap
+    v.row("metrics", ui.Box { h: .Fixed(98.0), gap, pad: ui.Insets.xy(24.0, 0.0), align: .Center }) { mut v =>
+        metric(mut v, "bytes", size, if s.apparent { "Apparent size" } else { "Space on disk" }, pt)
+        divider(mut v, "sep", 38.0)
+        metric(mut v, "files", files, "Files", pt)
+        divider(mut v, "sep2", 38.0)
+        metric(mut v, "dirs", dirs, "Folders", pt)
+        if n.links > 0 && spare > 2.0 * gap + std.num.max(65.0, v.measure_text(links, font)) {
+            divider(mut v, "sep3", 38.0)
+            metric(mut v, "links", links, "Symlinks", pt)
+        }
+        v.space()
+        disk_gauge(mut v, s, gauge)
+        let st = v.style(ui.Style { bg: .Some(color(BAR)), radius: 8.0, border: .Some(color(LINE)), border_w: 1.0 })
+        v.row("size-mode", ui.Box { w: .Hug, gap: 2.0, style: st, pad: ui.Insets.all(3.0) }) { mut v =>
+            tabs(mut v, "On disk", "Apparent", s.apparent, .Metric(false), .Metric(true))
+        }
+    }
+}
+
+priv fn issue_summary(t: Tree) -> str {
+    if t.errors == 0 { return "${grouped(t.skipped)} skipped" }
+    let errors = if t.errors == 1 { "1 error" } else { "${grouped(t.errors)} errors" }
+    if t.skipped == 0 { return errors }
+    "$errors, ${grouped(t.skipped)} skipped"
+}
+
+priv fn status_item(mut v: ui.View<Msg>, s: State, hovered: Hover, room: f32) {
+    if !s.notice.is_empty() || !s.feedback.is_empty() {
+        let failed = !s.notice.is_empty()
+        let msg = if failed { s.notice.clone() } else { s.feedback.clone() }
+        clipped(mut v, "notice", msg, room, 12.5, ui.FACE_MEDIUM, if failed { WARNING } else { SUCCESS })
+        return
+    }
+    let id = match hovered {
+        .Entry(index) => index
+        .Other { parent, .. } => parent
+        .None => s.selected
+    }
+    let n = s.tree.nodes[id]
+    let kind: Icon = match n.kind { .Directory => .Folder, .Link => .Link, _ => .File }
+    let info = if hovered is .Other { bytes: size, .. } { "Other items  ·  ${format_size(size)}" }
+        else if n.status == .Duplicate { "Hard link counted elsewhere" }
+        else if id != s.folder { format_size(bytes(n, s.apparent)) }
+        else { "" }
+    let extra = if info.is_empty() { 0.0 } else { 16.0 + v.measure_text(info, ui.Font.sized(12.0, ui.FACE_MEDIUM)) }
+    icon(mut v, s, "type", kind, color(MUTED))
+    path_label(mut v, "path", current_path(s, id), room - extra - 28.0, 12.0, INK)
+    if !info.is_empty() {
+        divider(mut v, "info-sep", 13.0)
+        label(mut v, "info", info, 12.0, ui.FACE_MEDIUM, MUTED)
+    }
+}
+
+pub fn bottom_bar(mut v: ui.View<Msg>, s: State, hovered: Hover, width: f32) {
+    let warnings = s.tree.errors + s.tree.skipped
+    let scan_time = elapsed(s.tree.elapsed)
+    let duration = if warnings > 0 { scan_time } else { "Scanned in $scan_time" }
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let status = if warnings > 0 { issue_summary(s.tree) } else { "" }
+    let issue_width = if warnings > 0 { v.measure_text(status, font) + 40.0 } else { 0.0 }
+    let fixed = 116.0 + issue_width + v.measure_text(duration, font)
+    let full = width - fixed > 395.0
+    let title = if full { "Show in folder" } else { "Open" }
+    let room = width - fixed - 42.0 - v.measure_text(title, font)
+    let bg = fill(mut v, BAR, 0.0)
+    v.row("status", ui.Box { h: .Fixed(42.0), align: .Center, style: bg, gap: 8.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+        status_item(mut v, s, hovered, room)
+        v.space()
+        let link = v.style(ui.Style { hover_bg: .Some(color(ACTIVE)), radius: 5.0 })
+        v.row("reveal", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0), gap: 6.0, style: link }) { mut v =>
+            icon(mut v, s, "glyph", .Open, color(INK))
+            label(mut v, "show", title, 12.0, ui.FACE_MEDIUM, INK)
+        }
+        v.on_click(.Reveal)
+        divider(mut v, "sep", 16.0)
+        icon(mut v, s, "clock", .Clock, color(SUCCESS))
+        label(mut v, "duration", duration, 12.0, ui.FACE_MEDIUM, MUTED)
+        if warnings > 0 {
+            v.row("issues", ui.Box {
+                w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: link
+            }) { mut v =>
+                label(mut v, "message", status, 12.0, ui.FACE_MEDIUM, WARNING)
+                icon(mut v, s, "details", if s.problems { .Down } else { .Arrow }, color(WARNING))
+            }
+            v.on_click(.Problems)
+        }
+    }
+}

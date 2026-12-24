@@ -1,0 +1,90 @@
+namespace blooddisk
+
+@derive(Copy)
+pub struct Sprite {
+    pub kind: Icon
+    pub ink: ui.Color
+    pub image: ui.ImageId
+}
+
+pub struct Art {
+    pub mark: Icon = .Stack
+    pub logo: ui.ImageId = ui.ImageId.none()
+    pub sprites: Vec<Sprite> = []
+}
+
+// The SVG renderer produces straight RGBA. Keep its analytic coverage and
+// recolor the mask for each theme color before uploading it to the window.
+priv fn upload(mut win: ui.Window, mut art: Art, kind: Icon, colors: [ui.Color]) needs { ui.WindowHost } {
+    let source = icon_svg(kind)
+    let side: u64 = 40
+    let surf = svg.render(source, side, side) catch {
+        svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return
+    }
+    for ink in colors {
+        let r = ui.linear_to_srgb_u8(ink.r)
+        let g = ui.linear_to_srgb_u8(ink.g)
+        let b = ui.linear_to_srgb_u8(ink.b)
+        let i: u64 = 0
+        while i < surf.pixels.len() {
+            surf.pixels[i] = r
+            surf.pixels[i+1] = g
+            surf.pixels[i+2] = b
+            i += 4
+        }
+        let image = win.upload_image(surf.pixels, side, side)
+        art.sprites.push(Sprite { kind, ink, image })
+    }
+}
+
+pub fn load_icons(mut win: ui.Window, mut art: Art) needs { ui.WindowHost } {
+    let logo = svg.render(icon_svg(art.mark), 68, 68) catch {
+        svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return
+    }
+    art.logo = win.upload_image(logo.pixels, 68, 68)
+    let fg = color(INK)
+    let muted = color(MUTED)
+    let white = color(WHITE)
+    let disabled = color(DISABLED)
+    let coral = color(ACCENT)
+    upload(mut win, mut art, .Back, [fg, disabled, white])
+    upload(mut win, mut art, .Up, [fg, disabled])
+    upload(mut win, mut art, .Refresh, [fg, white])
+    upload(mut win, mut art, .Close, [fg, white])
+    upload(mut win, mut art, .Search, [fg])
+    upload(mut win, mut art, .Eye, [fg, white])
+    upload(mut win, mut art, .Hidden, [fg])
+    upload(mut win, mut art, .Map, [muted])
+    upload(mut win, mut art, .Layers, [fg, muted])
+    upload(mut win, mut art, .Browse, [white, muted])
+    upload(mut win, mut art, .Pick, [white])
+    upload(mut win, mut art, .Scan, [white])
+    let places: Vec<Icon> = [.Disk, .Home, .Monitor, .Usb, .Tree, .Download]
+    for k in places { upload(mut win, mut art, k, [muted, fg, coral]) }
+    let tones: Vec<ui.Color> = [muted]
+    for i in 0..12u64 { tones.push(palette(i)) }
+    upload(mut win, mut art, .Folder, tones)
+    upload(mut win, mut art, .File, tones)
+    upload(mut win, mut art, .Link, tones)
+    upload(mut win, mut art, .Arrow, [fg, disabled, white, muted, color(DIM), color(WARNING)])
+    upload(mut win, mut art, .Down, [white, muted, color(WARNING)])
+    upload(mut win, mut art, .Open, [fg])
+    upload(mut win, mut art, .Copy, [fg])
+    upload(mut win, mut art, .Trash, [fg, white, coral])
+    upload(mut win, mut art, .Shredder, [white, coral])
+    upload(mut win, mut art, .Clock, [color(SUCCESS)])
+}
+
+pub fn icon(mut v: ui.View<Msg>, s: State, key: str, kind: Icon, ink: ui.Color) {
+    for entry in s.art.sprites {
+        if entry.kind == kind && entry.ink == ink {
+            v.image(key, ui.Size { w: 20.0, h: 20.0 }, entry.image)
+            return
+        }
+    }
+    v.spacer(key, .Fixed(20.0), .Fixed(20.0))
+}
+
+pub fn logo(mut v: ui.View<Msg>, s: State, side: f32) {
+    v.image("mark", ui.Size { w: side, h: side }, s.art.logo)
+}

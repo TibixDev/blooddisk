@@ -1,0 +1,124 @@
+namespace blooddisk
+
+// A folder's final size is unknowable without doing the scan. Show the
+// fraction of *discovered* folders processed, or use a measured denominator
+// for a whole filesystem or a rescan of the same root.
+@derive(Copy)
+pub struct Progress {
+    pub items: u64 = 0
+    pub disk: u64 = 0
+    pub folders: u64 = 1
+    pub finished: u64 = 0
+    pub used: u64 = 0
+    pub prior_items: u64 = 0
+    pub tick: u64 = 0
+}
+
+pub fn Progress.read(mut p: Progress, meter: Meter) {
+    p.items = meter.items.load(.Relaxed)
+    p.disk = meter.allocated.load(.Relaxed)
+    p.finished = meter.finished.load(.Relaxed)
+    p.folders = std.num.max(p.finished, meter.folders.load(.Relaxed))
+    p.tick += 1
+}
+
+pub fn Progress.fraction(p: Progress) -> f64 {
+    let n = if p.prior_items > 0 { p.items } else if p.used > 0 { p.disk } else { p.finished }
+    let total = if p.prior_items > 0 { p.prior_items } else if p.used > 0 { p.used } else { p.folders }
+    if total == 0 { return 0.0 }
+    std.num.min(0.99, n.to_f64() / total.to_f64())
+}
+
+pub fn Progress.caption(p: Progress) -> str {
+    if p.prior_items > 0 { return "Based on the previous scan" }
+    if p.used > 0 { return "Of ${format_size(p.used)} used on disk" }
+    "${grouped(p.finished)} of ${grouped(p.folders)} known folders read"
+}
+
+test "progress distinguishes an entire disk, an open tree and a repeat scan" {
+    let p = Progress { items: 300, folders: 100, finished: 25, disk: 500 }
+    assert p.fraction() == 0.25
+    p.used = 1000
+    assert p.fraction() == 0.5
+    p.prior_items = 400
+    assert p.fraction() == 0.75
+    p.items = 500
+    assert p.fraction() == 0.99
+    assert Progress { folders: 0 }.fraction() == 0.0
+}
+
+// A single layout primitive for scan progress and capacity gauges.
+priv fn track(mut v: ui.View<Msg>, width: f32, height: f32, fraction: f32, tint: u32, animate: bool) {
+    let radius = height / 2.0
+    let bg = fill(mut v, 0x343744, radius)
+    let front = fill(mut v, tint, radius)
+    v.row("track", ui.Box { w: .Fixed(width), h: .Fixed(height), style: bg }) { mut v =>
+        if fraction > 0.0 {
+            let w = std.num.clamp(width * fraction, height, width)
+            v.rect("fill", ui.Box { w: .Fixed(w), h: .Fixed(height), style: front })
+            // A live scan already updates every tick. Animating each reading
+            // would leave the bar trailing the numeric caption.
+            if animate { v.spring_size() }
+        }
+    }
+}
+
+pub fn capacity_bar(mut v: ui.View<Msg>, width: f32, space: Capacity) {
+    if space.total == 0 { return }
+    let fraction = 1.0 - space.available.to_f32() / space.total.to_f32()
+    let tint: u32 = if fraction >= 0.9 { 0xffb16f } else { 0x7886ff }
+    track(mut v, width, 4.0, fraction, tint, true)
+}
+
+pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
+    let p = s.progress
+    let w = std.num.min(504.0, width - 90.0)
+    let title = match s.removal {
+        .Some(Removal { kind: .Permanent, .. }) => "Deleting permanently"
+        .Some(_) => "Moving to Trash"
+        .None => "Scanning folders"
+    }
+    v.col("scan", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+        logo(mut v, s, 62.0)
+        label(mut v, "title", title, 24.0, ui.FACE_SEMIBOLD, WHITE)
+        path_label(mut v, "path", display_text(s.target), w, 14.0, MUTED)
+        v.spacer("space", .Fixed(1.0), .Fixed(5.0))
+        if s.deleting() {
+            let count = "${grouped(p.items)} of ${grouped(p.prior_items)} deleted"
+            label(mut v, "count", count, 14.0, ui.FACE_MEDIUM, INK)
+            track(mut v, w, 8.0, p.fraction().to_f32(), ACCENT, false)
+            label(mut v, "note", "Stopping won’t restore deleted items.", 13.0, ui.FACE_MEDIUM, MUTED)
+            return
+        }
+        if s.removal.is_none() {
+            v.row("measure", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+                label(mut v, "bytes", format_size(p.disk), 16.0, ui.FACE_SEMIBOLD, WHITE)
+                v.space()
+                let count = if p.items == 1 { "1 item found" } else { "${grouped(p.items)} items found" }
+                label(mut v, "items", count, 13.0, ui.FACE_MEDIUM, INK)
+            }
+        }
+        let fraction = p.fraction().to_f32()
+        if fraction > 0.0 {
+            track(mut v, w, 8.0, fraction, ACCENT, false)
+        } else {
+            // Animate a travelling segment until the first folder is read.
+            let phase = (p.tick % 60).to_f32() / 30.0
+            let pos = if phase <= 1.0 { phase } else { 2.0 - phase }
+            let bg = fill(mut v, 0x343744, 4.0)
+            let fg = fill(mut v, ACCENT, 4.0)
+            v.row("track", ui.Box { w: .Fixed(w), h: .Fixed(8.0), style: bg }) { mut v =>
+                v.spacer("offset", .Fixed(w * 0.82 * pos), .Fixed(8.0))
+                v.rect("pulse", ui.Box { w: .Fixed(w * 0.18), h: .Fixed(8.0), style: fg })
+            }
+        }
+        if s.removal.is_some() { return }
+        v.row("legend", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+            label(mut v, "caption", p.caption(), 13.0, ui.FACE_MEDIUM, MUTED)
+            v.space()
+            if p.prior_items > 0 || p.used > 0 {
+                label(mut v, "pct", "Est. ${(fraction * 100.0).to_u64()}%", 13.0, ui.FACE_MEDIUM, INK)
+            }
+        }
+    }
+}

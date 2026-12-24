@@ -1,0 +1,190 @@
+namespace blooddisk
+
+pub struct Volume {
+    pub path: str
+    pub name: str
+    pub device: str
+    pub fs: str
+    pub whole: bool
+    pub space: Capacity = Capacity {}
+    pub glyph: Icon = .Disk
+}
+
+pub struct Location {
+    pub path: str
+    pub page: u64
+}
+
+pub struct Picker {
+    pub visible: bool = false
+    pub home: str = "/"
+    pub downloads: str = ""
+    pub path: str = ""
+    pub back: Vec<Location> = []
+    pub forward: Vec<Location> = []
+    pub volumes: Vec<Volume> = []
+    pub groups: Vec<Vec<u64>> = []
+    pub folders: Vec<str> = []
+    pub hidden: bool = false
+    pub has_hidden: bool = false
+    pub page: u64 = 0
+    pub error: str = ""
+}
+
+priv fn unescape_mount(field: str) -> str {
+    // Decode the backslash last so a literal "\040" remains literal.
+    field.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+}
+
+priv fn volume_name(path: str, device: str) -> str {
+    match path {
+        "/" => "System"
+        "/sysroot" => "System volume"
+        "/var" => "System data"
+        "/home" | "/var/home" => "Home volume"
+        "/boot" => "Boot"
+        "/boot/efi" => "EFI"
+        _ => std.path.file_name(path) ?? device.clone()
+    }
+}
+
+priv fn priority(v: Volume) -> u64 {
+    match v.path {
+        "/" => 2
+        "/home" | "/var/home" => 1
+        "/var" => 3
+        "/sysroot" => 4
+        "/boot" | "/boot/efi" => 5
+        _ => 0
+    }
+}
+
+// The fields after "-" move when the kernel adds optional mount attributes.
+// Keep distinct btrfs subvolume roots, while dropping bind aliases and
+// pseudo mounts such as proc, devtmpfs, app images and container overlays.
+pub fn parse_volumes(text: str) -> Vec<Volume> {
+    let volumes: Vec<Volume> = []
+    let seen: Set<str> = Set.new()
+    for line in std.text.lines(text) {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() < 10 { continue }
+        let sep: u64 = 6
+        while sep < fields.len() && fields[sep] != "-" { sep += 1 }
+        if sep + 3 >= fields.len() { continue }
+        let path = unescape_mount(fields[4])
+        let device = unescape_mount(fields[sep+2])
+        let fs = fields[sep+1]
+        let subtree = fields[3]
+        if path != "/" {
+            if !device.starts_with("/dev/") && fs != "zfs" { continue }
+            if device.starts_with("/dev/loop") || fs == "squashfs" || fs == "autofs" { continue }
+            if subtree != "/" {
+                if fs != "btrfs" { continue }
+                let opts = fields[sep+3]
+                let options = ",$opts,"
+                if !options.contains(",subvol=$subtree,") { continue }
+            }
+        }
+        let devno = fields[2]
+        let id = "$devno:$subtree"
+        if !seen.insert(id) { continue }
+        let glyph: Icon = if path == "/" { .Monitor }
+            else if path.starts_with("/media/") || path.starts_with("/run/media/") { .Usb }
+            else { .Disk }
+        let whole = subtree == "/" && device.starts_with("/dev/") && fs != "btrfs" && fs != "overlay"
+        volumes.push(Volume {
+            name: volume_name(path, device), device: std.path.file_name(device) ?? device.clone()
+            fs: fs.clone(), whole, glyph, path: move path
+        })
+    }
+    volumes.sort_by(|a, b| priority(a).cmp(priority(b)).then(std.text.cmp(a.path, b.path)))
+    move volumes
+}
+
+// Btrfs mounts can have different st_dev values while sharing one pool
+// of free space. Retain their separate scan paths under a single gauge.
+pub fn volume_groups(volumes: Vec<Volume>) -> Vec<Vec<u64>> {
+    let groups: Vec<Vec<u64>> = []
+    let pools: Map<str, u64> = Map.new()
+    for i in 0..volumes.len() {
+        let v = volumes[i]
+        if v.fs == "btrfs" {
+            if pools.get_cloned(v.device) is .Some(group) {
+                groups[group].push(i)
+                continue
+            }
+            pools.insert(v.device.clone(), groups.len())
+        }
+        groups.push([i])
+    }
+    move groups
+}
+
+pub fn mounts() -> Vec<Volume> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/mountinfo") ?? ""
+    parse_volumes(text)
+}
+
+pub fn disk_estimate(path: str) -> u64 needs { std.sys.Fs, Volumes } {
+    for v in mounts() {
+        if v.whole && path == v.path { return capacity(path).used }
+    }
+    0
+}
+
+pub fn browse(mut picker: Picker, move path: str) needs { std.sys.Fs } {
+    if !picker.path.is_empty() && picker.path != path {
+        picker.back.push(Location { path: picker.path.clone(), page: picker.page })
+        picker.forward.clear()
+    }
+    load_directory(mut picker, move path)
+}
+
+pub fn history(mut picker: Picker, forward: bool) needs { std.sys.Fs } {
+    let next = if forward { picker.forward.try_pop() } else { picker.back.try_pop() }
+    if move next is .Some(place) {
+        let current = Location { path: picker.path.clone(), page: picker.page }
+        if forward { picker.back.push(move current) }
+        else { picker.forward.push(move current) }
+        load_directory(mut picker, place.path.clone(), place.page)
+    }
+}
+
+priv fn load_directory(mut picker: Picker, move path: str, page: u64 = 0) needs { std.sys.Fs } {
+    picker.path = move path
+    picker.page = 0
+    picker.error = ""
+    picker.folders.clear()
+    picker.has_hidden = false
+    let listing = std.sys.Fs.list_lossless(picker.path) catch {
+        std.sys.IoError { .. } => { picker.error = "Unable to read this folder"; return }
+    }
+    for e in listing.entries {
+        if e.kind != .Dir { continue }
+        if e.name.starts_with(".") {
+            picker.has_hidden = true
+            if !picker.hidden { continue }
+        }
+        picker.folders.push(e.name.clone())
+    }
+    picker.folders.sort_by(std.text.cmp)
+    if !picker.folders.is_empty() { picker.page = std.num.min(page, (picker.folders.len() - 1) / PAGE) }
+}
+
+pub fn show_picker(mut picker: Picker, move path: str) needs { std.sys.Fs, Volumes } {
+    let page = if picker.visible && picker.path == path { picker.page } else { 0 }
+    if !picker.visible { picker.back.clear(); picker.forward.clear() }
+    picker.visible = true
+    let downloads = std.path.join(picker.home, "Downloads")
+    picker.downloads = if std.sys.Fs.exists(downloads) ?? false { move downloads } else { "" }
+    picker.volumes = mounts()
+    picker.groups = volume_groups(picker.volumes)
+    for group in picker.groups {
+        let i = group[0]
+        // composefs reports only the backing image's own metadata as capacity.
+        if picker.volumes[i].fs != "overlay" {
+            picker.volumes[i].space = capacity(picker.volumes[i].path)
+        }
+    }
+    load_directory(mut picker, move path, page)
+}

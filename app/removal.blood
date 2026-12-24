@@ -1,0 +1,174 @@
+namespace blooddisk
+
+@derive(Copy, Eq)
+pub enum RemovalKind { Trash, Permanent }
+
+@derive(Copy)
+pub struct Removal {
+    pub id: u64
+    pub kind: RemovalKind
+}
+
+pub fn State.deleting(s: State) -> bool {
+    s.removal is .Some(Removal { kind: .Permanent, .. })
+}
+
+pub const INCOMPLETE_DELETE: str = "Some entries were skipped. Cannot safely delete this folder."
+
+// Linux statx reports this on the root of a mount, including a bind mount
+// whose device number is the same as the parent directory's.
+priv const STATX_ATTR_MOUNT_ROOT: u64 = 0x2000
+
+priv fn within(t: Tree, id: u64, folder: u64) -> bool {
+    let at = id
+    while at != folder {
+        if at == 0 { return false }
+        at = t.nodes[at].parent.to_u64()
+    }
+    true
+}
+
+// Only actual descendants of the current view are removable. Breadcrumbs,
+// the scan root, synthetic groups and special files have no removal actions.
+pub fn can_remove(s: State, id: u64) -> bool {
+    id != 0 && id < s.tree.nodes.len() && id != s.folder &&
+        s.tree.nodes[id].kind != .Other && within(s.tree, id, s.folder)
+}
+
+pub fn complete_for_delete(t: Tree, id: u64) -> bool {
+    if t.nodes[id].kind != .Directory { return true }
+    if t.nodes[id].status == .Incomplete { return false }
+    if t.skipped > 0 {
+        for issue in t.issues {
+            if issue.skipped > 0 && within(t, issue.directory, id) { return false }
+        }
+    }
+    true
+}
+
+priv fn check_identity(t: Tree, id: u64, st: std.os.StatxBuf) fails { std.os.Errno } {
+    let n = t.nodes[id]
+    if st.dev() != t.device || st.ino != n.ino || file_kind(st.mode) != n.kind {
+        fail std.os.Errno { code: std.os.ENOENT }
+    }
+}
+
+// Every descriptor-relative operation must take a single original name.
+priv fn leaf(raw: [u8], mut name: std.bytes.Bytes) fails { std.os.Errno } {
+    if raw.len() == 0 || std.bytes.eq(raw, ".") || std.bytes.eq(raw, "..") ||
+        std.bytes.find_byte2(raw, 0, raw.len(), 0, '/') != raw.len() {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    name.clear()
+    name.push_bytes(raw)
+    name.push_byte(0)
+}
+
+priv fn check_entry(dir: std.os.DirFd, t: Tree, id: u64, mut name: std.bytes.Bytes)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    leaf(t.raw(id), mut name)?
+    let st = std.os.zero_statx()
+    dir.statx_in(name, 0, t.nodes[id].length.to_u64(), std.os.AT_SYMLINK_NOFOLLOW, std.os.STATX_LITE, mut st)?
+    check_identity(t, id, st)?
+}
+
+// Walk only names that were scanned. A new file cannot silently become part
+// of the deletion. unlinkat(AT_REMOVEDIR) will leave its directory in place.
+// Keep each parent open and recheck the actual directory before descending.
+priv fn delete_scanned(dir: std.os.DirFd, t: Tree, id: u64, mut name: std.bytes.Bytes,
+    stop: std.sync.Atomic<bool>, removed: std.sync.Atomic<u64>) needs { std.os.Libc } fails { std.os.Errno } {
+    if stop.load(.Relaxed) { fail std.os.Errno { code: std.os.EINTR } }
+    let n = t.nodes[id]
+    let folder = n.kind == .Directory
+    if folder {
+        leaf(t.raw(id), mut name)?
+        let sub = dir.open_dir_at_nofollow_in(name, 0, n.length.to_u64())?
+        defer std.os.DirFd.close_quiet(move sub)
+        let st = std.os.zero_statx()
+        sub.statx_self(std.os.STATX_LITE, mut st)?
+        check_identity(t, id, st)?
+        if (st.attributes_mask & STATX_ATTR_MOUNT_ROOT) == 0 { fail std.os.Errno { code: std.os.ENOSYS } }
+        if (st.attributes & STATX_ATTR_MOUNT_ROOT) != 0 { fail std.os.Errno { code: std.os.EXDEV } }
+        for child in n.first.to_u64()..n.end.to_u64() {
+            delete_scanned(sub, t, child, mut name, stop, removed)?
+        }
+    }
+    check_entry(dir, t, id, mut name)?
+    if stop.load(.Relaxed) { fail std.os.Errno { code: std.os.EINTR } }
+    dir.unlink_at_in(name, 0, n.length.to_u64(), if folder { std.os.AT_REMOVEDIR } else { 0 })?
+    let _ = removed.fetch_add(1, .Relaxed)
+}
+
+priv fn removal_error(code: i32) -> str {
+    if code == std.os.EACCES || code == std.os.EPERM { return "Permission denied" }
+    if code == std.os.EROFS { return "Read-only filesystem" }
+    if code == std.os.ENOSYS { return "Cannot verify mount boundaries on this system" }
+    if code == std.os.EXDEV || code == std.os.EBUSY { return "Cannot delete a mounted or busy folder" }
+    if code == std.os.EINTR { return "Deletion stopped" }
+    if code == std.os.ENOENT || code == std.os.ENOTEMPTY || code == std.os.ENOTDIR || code == std.os.ELOOP {
+        return "Item changed or unavailable"
+    }
+    "Could not remove item (error $code)"
+}
+
+priv fn trash(path: str) -> str needs { std.sys.Process } {
+    // One literal argument. Never fall back to permanent deletion.
+    let cmd = std.sys.command("/usr/bin/gio")
+    cmd.args = ["trash", "--", path.clone()]
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => return "Could not move this item to Trash"
+        std.sys.IoError { .. } => return "Moving to Trash requires gio"
+    }
+    ""
+}
+
+// Revalidate after confirmation, keeping the checked parent descriptor for
+// the whole operation. An empty error means the requested action succeeded.
+pub fn remove_item(t: Tree, request: Removal, stop: std.sync.Atomic<bool>, removed: std.sync.Atomic<u64>) -> str
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    let id = request.id
+    if id == 0 || id >= t.nodes.len() || t.nodes[id].kind == .Other { return "Cannot remove this item" }
+    let branch = t.nodes[id].parent.to_u64()
+    let parent = t.path(branch).to_str() ?? ""
+    let path = t.path(id).to_str() ?? ""
+    if !path.starts_with("/") || parent.is_empty() || parent != (std.sys.Fs.resolve(parent) ?? "") {
+        return "Item changed or unavailable. Press F5 to rescan."
+    }
+    let dir = std.os.DirFd.open_dir_nofollow(parent) catch {
+        std.os.Errno { code } => return removal_error(code)
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = std.os.zero_statx()
+    let name = std.bytes.Bytes.new()
+    try {
+        dir.statx_self(std.os.STATX_LITE, mut st)?
+        check_identity(t, branch, st)?
+        if request.kind == .Trash {
+            check_entry(dir, t, id, mut name)?
+            return trash(path)
+        }
+        if !complete_for_delete(t, id) { return INCOMPLETE_DELETE }
+        delete_scanned(dir, t, id, mut name, stop, removed)?
+    } catch { std.os.Errno { code } => return removal_error(code) }
+    ""
+}
+
+// A stopped or failed recursive deletion may already have removed entries.
+// Refresh that branch too, keeping the warning visible after the refresh.
+pub fn finish_removal(mut s: State, request: Removal, move error: str, removed: u64) {
+    s.removal = .None
+    s.show_progress = false
+    s.cancel = false
+    s.target = s.tree.root.clone()
+    s.feedback = ""
+    s.notice = ""
+    if !error.is_empty() {
+        if removed == 0 { s.notice = move error; return }
+        s.notice = "${grouped(removed)} deleted  ·  $error"
+    } else {
+        s.feedback = if request.kind == .Trash { "Moved to Trash" } else { "Deleted permanently" }
+    }
+    s.branch = s.tree.nodes[request.id].parent.to_u64()
+    s.target = s.tree.path(s.branch).to_str() ?? ""
+    s.pending = true
+}

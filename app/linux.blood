@@ -1,0 +1,105 @@
+namespace blooddisk
+
+// Linux x86-64 statvfs. The ABI has 14 64-bit words including its reserved tail.
+@repr(C)
+priv struct FileSystemStat {
+    priv block: u64 = 0
+    priv fragment: u64 = 0
+    priv blocks: u64 = 0
+    priv free: u64 = 0
+    priv available: u64 = 0
+    priv rest: [u64; 9] = [0u64; 9]
+}
+
+pub extern service Volumes {
+    fn stat(path: std.ffi.CStr, mut result: FileSystemStat) -> i32 = "statvfs"
+}
+
+@derive(Copy)
+pub struct Capacity {
+    pub total: u64 = 0
+    pub used: u64 = 0
+    pub available: u64 = 0
+    pub system: bool = false
+}
+
+pub fn capacity(path: str) -> Capacity needs { Volumes } {
+    provide { std.mem.Arena } {
+        let cpath = std.ffi.CStr.from_str(path) catch { std.Malformed {} => return Capacity {} }
+        let st = FileSystemStat {}
+        if Volumes.stat(cpath, mut st) != 0 { return Capacity {} }
+        let unit = if st.fragment > 0 { st.fragment } else { st.block }
+        if unit == 0 || st.blocks > std.u64.MAX / unit || st.free > st.blocks { return Capacity {} }
+        // Some full filesystems report a negative user-available block count.
+        let avail = if st.available > st.free { 0 } else { st.available }
+        Capacity { total: st.blocks * unit, used: (st.blocks - st.free) * unit, available: avail * unit }
+    }
+}
+
+// On an immutable composefs root, statvfs reports the size of the image
+// metadata. Show the underlying system disk and name it explicitly.
+pub fn result_space(path: str) -> Capacity needs { std.sys.Fs, Volumes } {
+    let space = capacity(path)
+    if space.available != 0 { return space }
+    let here = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return space }
+    let root = std.sys.Fs.stat("/") catch { std.sys.IoError { .. } => return space }
+    if here.dev != root.dev { return space }
+    let image = false
+    let disk = false
+    for v in mounts() {
+        if v.path == "/" && v.device == "composefs" { image = true }
+        if v.path == "/sysroot" { disk = true }
+    }
+    if image && disk {
+        let underlying = capacity("/sysroot")
+        if underlying.total > 0 { return Capacity { system: true, ..underlying } }
+    }
+    space
+}
+
+// One sender per scan. Plasma drops a launcher's progress as soon as its
+// D-Bus sender disconnects, so a series of short-lived CLI calls won't work.
+pub extern service Bus {
+    fn open(mut handle: u64) -> i32 = "sd_bus_open_user"
+    fn emit(handle: u64, path: std.ffi.CStr, interface: std.ffi.CStr, member: std.ffi.CStr,
+        types: std.ffi.CStr, ...app: std.ffi.CStr, count: u32,
+        name: std.ffi.CStr, value_type: std.ffi.CStr, progress: f64,
+        visible: std.ffi.CStr, visible_type: std.ffi.CStr, show: i32) -> i32 = "sd_bus_emit_signal"
+    fn flush(handle: u64) -> i32 = "sd_bus_flush"
+    fn close(handle: u64) -> u64 = "sd_bus_flush_close_unref"
+}
+
+pub linear struct Launcher {
+    priv handle: u64 = 0
+    priv last: i32 = -1
+    priv unavailable: bool = false
+}
+
+priv fn publish(handle: u64, fraction: f64, show: i32) -> bool needs { Bus } {
+    Bus.emit(handle, c"/blooddisk/Launcher", c"com.canonical.Unity.LauncherEntry", c"Update",
+        c"sa{sv}", c"application://blooddisk.desktop", 2,
+        c"progress", c"d", fraction, c"progress-visible", c"b", show) >= 0 && Bus.flush(handle) >= 0
+}
+
+pub fn Launcher.progress(mut launcher: Launcher, value: f64) needs { Bus } {
+    if launcher.unavailable { return }
+    let fraction = std.num.clamp(value, 0.0, 0.99)
+    let step = (fraction * 100.0).to_i32()
+    if step == launcher.last { return }
+    if launcher.handle == 0 {
+        let bus: u64 = 0
+        if Bus.open(mut bus) < 0 { launcher.unavailable = true; return }
+        launcher.handle = bus
+    }
+    launcher.last = step
+    if !publish(launcher.handle, fraction, 1) { launcher.unavailable = true }
+}
+
+pub fn Launcher.finish(move launcher: Launcher) needs { Bus } {
+    match launcher {
+        Launcher { handle, .. } => if handle != 0 {
+            let _ = publish(handle, 0.0, 0)
+            let _ = Bus.close(handle)
+        }
+    }
+}

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Keep the desktop app ID, Wayland app ID and D-Bus launcher URI in sync.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest="${XDG_DATA_HOME:-$HOME/.local/share}/applications/blooddisk.desktop"
+mark=${1:-stack}
+if [[ -e "$dest" || -L "$dest" ]]; then
+    if [[ -L "$dest" ]] || ! grep -Fxq 'X-BloodDisk-Local=true' "$dest"; then
+        echo "Leaving unrelated launcher in place: $dest" >&2
+        exit 1
+    fi
+fi
+case "$mark" in
+    remove) rm -f -- "$dest"; exit 0 ;;
+    stack|orbit|tiles) ;;
+    *) echo 'Choose stack, orbit or tiles.' >&2; exit 1 ;;
+esac
+test -x blooddisk
+test -f "assets/marks/$mark.svg"
+mkdir -p "$(dirname "$dest")"
+stage=$(mktemp -d "$(dirname "$dest")/.blooddisk.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+file="$stage/blooddisk.desktop"
+# Desktop entries perform value unescaping before Exec argument parsing.
+if [[ "$PWD" == *$'\n'* || "$PWD" == *$'\r'* ]]; then
+    echo 'The desktop entry needs a single-line project path.' >&2
+    exit 1
+fi
+exe=$(printf '%s' "$PWD/blooddisk" | sed 's/["`$\\]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
+icon=$(printf '%s' "$PWD/assets/marks/$mark.svg" | sed 's/\\/\\\\/g')
+cat > "$file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=BloodDisk
+GenericName=Disk Usage Analyzer
+Comment=Explore disk usage by folder and find large files
+Exec="$exe" --icon=$mark
+Icon=$icon
+StartupWMClass=Blooddisk
+Terminal=false
+Categories=System;Filesystem;
+Keywords=storage;space;disk;folder;treemap;
+X-BloodDisk-Local=true
+EOF
+if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$file"; fi
+mv -f -- "$file" "$dest"
+echo "$dest"

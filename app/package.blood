@@ -1,0 +1,14 @@
+Package {
+    name: "blooddisk"
+    version: "0.2.0"
+    entry: "blooddisk.main"
+    deps: [
+        Dep { name: "svg" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["statvfs", "sd_bus_open_user", "sd_bus_emit_signal", "sd_bus_flush", "sd_bus_flush_close_unref"]
+        linux: Link { libs: ["systemd"] }
+    }
+}

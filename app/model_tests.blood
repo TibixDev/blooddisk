@@ -1,0 +1,174 @@
+namespace blooddisk
+
+test "a resize with unchanged focus leaves layout to the viewport" {
+    let s = State { tree: Tree { root: "/" }, target: "/", focused: true, pending: false }
+    let sh = ui.app.Shell.new<u8, Msg>()
+    shell(s, mut sh)
+    assert sh.len() == 1
+    // An application message here would restart every panel's transition.
+    sh.begin_change_probe(0, ui.WindowInfo { w: 920.0, h: 610.0, focused: true })
+    shell(s, mut sh)
+    assert sh.finish_probe() is .None
+}
+
+test "byte, duration and percentage labels cover zero and large values" {
+    assert format_size(0) == "0 B"
+    assert format_size(1536) == "1.5 KiB"
+    assert format_size(1048575) == "1.0 MiB"
+    assert format_size(1099511627776) == "1.0 TiB"
+    assert format_size(std.u64.MAX) == "16.0 EiB"
+    assert grouped(12345678) == "12,345,678"
+    assert percent(4, 0) == "0%"
+    assert percent(1, 20000) == "<0.1%"
+    assert percent(19999, 20000) == ">99.9%"
+    assert percent(20000, 20000) == "100%"
+    assert percent(1, 3) == "33.3%"
+    assert elapsed(52000000) == "52 ms"
+}
+
+test "a capped map preserves all positive bytes in the remainder" {
+    let rows: Vec<Item> = [
+        Item { id: 1, bytes: 42 }, Item { id: 2, bytes: 18 }
+        Item { id: 3, bytes: 12 }, Item { id: 4, bytes: 9 }, Item { id: 5, bytes: 0 }
+    ]
+    let tiles = tile_items(rows, 2)
+    assert tiles.len() == 3
+    assert tiles[1].id == REST && tiles[1].bytes == 21
+    let (cut, share) = partition(tiles, 0, tiles.len())
+    assert cut == 1 && share > 0.51 && share < 0.52
+}
+
+test "largest files uses a bounded heap and ranks the full subtree" {
+    let tree = Tree { root: "/" }
+    tree.nodes.push(Node { first: 1, end: 2 })
+    tree.nodes.push(Node { first: 2, end: 1002 })
+    for i in 0..1000u64 { tree.nodes.push(Node { parent: 1, kind: .File, files: 1, disk: (i * 311) % 1000 }) }
+    aggregate(mut tree)
+    let top = largest_files(tree, 0, false, "")
+    assert top.len() == MAX_FILES && tree.nodes[0].files == 1000
+    for i in 0..MAX_FILES { assert top[i].bytes == 999 - i }
+}
+
+test "visiting a folder changes scope and filters stay local to it" {
+    let tree = Tree { root: "/disk" }
+    tree.names.push_str("rootA.txtZ")
+    tree.nodes.push(Node { first: 1, end: 2 })
+    tree.nodes.push(Node { first: 2, end: 4, length: 4 })
+    tree.nodes.push(Node { parent: 1, kind: .File, offset: 4, length: 5, disk: 4, files: 1 })
+    tree.nodes.push(Node { parent: 1, kind: .File, offset: 9, length: 1, disk: 12, files: 1 })
+    aggregate(mut tree)
+    let s = State { tree: move tree, target: "/disk" }
+    visit(mut s, 1)
+    assert s.folder == 1 && s.back.len() == 1 && s.rows()[0].id == 3
+    assert current_path(s, 2) == "/disk/root/A.txt"
+    s.query = "A.TXT"
+    refresh_rows(mut s)
+    assert s.rows().len() == 1 && s.rows()[0].id == 2
+    visit(mut s, 2)
+    assert s.selected == 2 && s.folder == 1
+    visit(mut s, 0)
+    assert s.query.is_empty() && s.selected == 0 && s.rows().len() == 1
+}
+
+test "inline expansion keeps parent order and maps unchanged" {
+    let tree = Tree { root: "/disk" }
+    tree.nodes.push(Node { first: 1, end: 3 })
+    tree.nodes.push(Node { first: 3, end: 4 })
+    tree.nodes.push(Node { kind: .File, disk: 8, files: 1 })
+    tree.nodes.push(Node { kind: .File, parent: 1, disk: 24, files: 1 })
+    aggregate(mut tree)
+    let s = State { tree: move tree, target: "/disk" }
+    refresh_view(mut s)
+    assert s.expanded.insert(1)
+    refresh_rows(mut s)
+    assert s.rows().len() == 3 && s.rows()[1].depth == 1
+    assert s.rows()[1].id == 3 && s.rows()[2].id == 2
+    assert s.tiles.len() == 2 && s.tiles[0].bytes == 24
+}
+
+test "refresh matches paths despite shuffled node indices and retains good data on failure" {
+    let old = Tree { root: "/disk" }
+    old.names.push_str("photos")
+    old.nodes.push(Node { first: 1, end: 2 })
+    old.nodes.push(Node { length: 6 })
+    let s = State { tree: move old, folder: 1, target: "/disk" }
+    let fresh = Tree { root: "/disk" }
+    fresh.names.push_str("musicphotos")
+    fresh.nodes.push(Node { first: 1, end: 3 })
+    fresh.nodes.push(Node { length: 5 })
+    fresh.nodes.push(Node { offset: 5, length: 6 })
+    accept_scan(mut s, move fresh)
+    assert s.folder == 2 && current_path(s, s.folder) == "/disk/photos"
+    accept_scan(mut s, Tree { root: "/missing", failure: 2 })
+    assert s.folder == 2 && s.tree.root == "/disk" && !s.notice.is_empty()
+}
+
+test "changing size mode reorders the view without losing expansion, filter or selection" {
+    let tree = Tree { root: "/disk" }
+    tree.names.push_str("folderkeepother")
+    tree.nodes.push(Node { first: 1, end: 3 })
+    tree.nodes.push(Node { length: 6, first: 3, end: 4 })
+    tree.nodes.push(Node { kind: .File, files: 1, offset: 10, length: 5, disk: 8, apparent: 3 })
+    tree.nodes.push(Node { kind: .File, files: 1, parent: 1, offset: 6, length: 4, disk: 4, apparent: 7 })
+    aggregate(mut tree)
+    let s = State { tree: move tree, target: "/disk", selected: 3 }
+    assert s.expanded.insert(1)
+    rebuild_results(mut s)
+    assert s.rows().len() == 3 && s.rows()[0].id == 2
+    s.apparent = true
+    rebuild_results(mut s)
+    assert s.rows()[0].id == 1 && s.rows()[1].depth == 1 && s.selected == 3
+    s.filtering = true
+    s.query = "FOL"
+    s.apparent = false
+    rebuild_results(mut s)
+    assert s.filtering && s.query == "FOL" && s.rows().len() == 1 && s.rows()[0].id == 1
+    assert s.tiles[0].id == 2 && s.entries.len() == 2 && s.expanded.contains(1)
+}
+
+test "bounded nested map agrees with the full sorted list including equal sizes" {
+    let tree = Tree { root: "/disk" }
+    tree.nodes.push(Node { first: 1, end: 2 })
+    tree.nodes.push(Node { first: 2, end: 600 })
+    for i in 2..600u64 {
+        tree.nodes.push(Node { kind: .File, files: 1, parent: 1, disk: (i * 13) % 17 })
+    }
+    aggregate(mut tree)
+    let s = State { tree: move tree, target: "/disk" }
+    refresh_view(mut s)
+    let nested = s.detail[0].clone()
+    visit(mut s, 1)
+    let full = tile_items(s.entries, INNER_LIMIT)
+    assert nested.len() == full.len() && full.len() == INNER_LIMIT + 1
+    for i in 0..full.len() {
+        assert nested[i].id == full[i].id && nested[i].bytes == full[i].bytes
+    }
+    let largest = largest_files(s.tree, 0, false, "")
+    for i in 0..MAX_FILES { assert largest[i].id == s.entries[i].id }
+    refresh_rows(mut s, 9)
+    assert s.page == 9
+    s.query = "missing"
+    refresh_rows(mut s, 9)
+    assert s.page == 0 && s.rows().is_empty()
+}
+
+test "name filtering agrees with visible labels for ASCII, Unicode and control bytes" {
+    let names = ["abc", "AABBb", "cAbC", "folder/A", "ReadMe.DOC", "Résumé", "東京", "trip\nnotes", "notes\t1", "last"]
+    let t = Tree { root: "/" }
+    t.nodes.push(Node { first: 1, end: names.len().to_u32() + 1 })
+    for name in names {
+        t.nodes.push(Node {
+            kind: .File, files: 1, disk: 12, offset: t.names.len(), length: name.len().to_u16()
+        })
+        t.names.push_str(name)
+    }
+    let s = State { tree: move t, target: "/" }
+    refresh_view(mut s)
+    for query in ["a", "ABC", "abb", "bB", "LAST", "doc", "RéS", "東京", "\\n", "\\t", "missing", ""] {
+        s.query = query.clone()
+        refresh_rows(mut s)
+        let expected = [x for x in s.entries if std.text.lower(s.tree.label(x.id)).contains(std.text.lower(query))]
+        assert s.rows().len() == expected.len()
+        for i in 0..expected.len() { assert s.rows()[i].id == expected[i].id }
+    }
+}

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="disk" x1="0.16" y1="0.08" x2="0.8" y2="1">
+      <stop stop-color="#ff9774"/><stop offset="0.48" stop-color="#ff4267"/><stop offset="1" stop-color="#ae135b"/>
+    </linearGradient>
+    <linearGradient id="needle" x2="0.4" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#ffd9cd"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="67" r="57" fill="#731552"/>
+  <circle cx="64" cy="62" r="57" fill="url(#disk)"/>
+  <path d="M23 70A42 42 0 0 1 74 21" fill="none" stroke="#fff4e6" stroke-width="8" stroke-linecap="round"/>
+  <path d="M88 28a42 42 0 0 1 10 10M30 87a42 42 0 0 0 12 11" stroke="#ffb5a2" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path fill="#72134e" opacity=".35" d="M53 59q5-7 14-4l47 21q4 2 0 5L67 88C47 90 40 71 53 59"/>
+  <path fill="url(#needle)" d="M47 58a18 18 0 0 1 29-9l38 23q4 3-1 5l-47 3A18 18 0 0 1 47 58Z"/>
+  <circle cx="64" cy="62" r="8" fill="#a71b50"/>
+</svg>

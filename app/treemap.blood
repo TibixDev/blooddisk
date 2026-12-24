@@ -1,0 +1,211 @@
+namespace blooddisk
+
+// Split along the longer edge at the prefix closest to half the weight.
+// Returning the actual fraction keeps area proportional across unbalanced trees.
+pub fn partition(items: Vec<Item>, start: u64, end: u64) -> (u64, f32) {
+    let total: u64 = 0
+    for i in start..end { total += items[i].bytes }
+    let cut = start + 1
+    let sum = items[start].bytes
+    while cut + 1 < end && sum < total / 2 {
+        let next = sum + items[cut].bytes
+        if next > total - sum { break }
+        sum = next
+        cut += 1
+    }
+    (cut, sum.to_f32() / total.to_f32())
+}
+
+@derive(Copy)
+priv struct Plot {
+    priv w: f32
+    priv h: f32
+    priv group: u64 = REST
+    priv highlight: Option<u64> = .None
+    priv pad: ui.Insets = ui.Insets.zero()
+}
+
+// Partition the visible area, then give half of the visual separator to
+// each hit box. The two boxes touch even when the map has a nested inset.
+priv fn divide(box: Plot, fraction: f32) -> (bool, Plot, Plot) {
+    let edge = box.pad
+    let w = box.w - edge.left - edge.right
+    let h = box.h - edge.top - edge.bottom
+    let horizontal = w >= h
+    let span = if horizontal { w } else { h }
+    let half: f32 = if span < 16.0 { 0.0 } else if box.group == REST { 2.0 } else { 1.0 }
+    let extent = (span - 2.0 * half) * fraction + half
+    let a = box
+    let b = box
+    if horizontal {
+        a.w = extent + edge.left
+        b.w = box.w - a.w
+        a.pad.right = half
+        b.pad.left = half
+    } else {
+        a.h = extent + edge.top
+        b.h = box.h - a.h
+        a.pad.bottom = half
+        b.pad.top = half
+    }
+    (horizontal, a, b)
+}
+
+test "treemap gutters and nested insets belong to adjacent entries" {
+    let outer = Plot { w: 240.0, h: 128.0 }
+    let (across, left, right) = divide(outer, 0.6)
+    assert across && left.w + right.w == outer.w
+    assert left.pad.right == 2.0 && right.pad.left == 2.0
+    let inside = Plot { w: 80.0, h: 150.0, group: 0, pad: ui.Insets.all(5.0) }
+    let (sideways, first, last) = divide(inside, 0.5)
+    assert !sideways && first.h + last.h == inside.h
+    assert first.pad.bottom == 1.0 && last.pad.top == 1.0
+    assert first.pad.top == 5.0 && last.pad.bottom == 5.0
+}
+
+// Keep white captions legible on the brighter palette colors. Compress
+// highlights in linear RGB so adjacent shades stay distinct.
+priv fn caption_background(c: ui.Color) -> ui.Color {
+    let light = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
+    if light <= 0.13 { return c }
+    let factor = (0.13 + 0.07 * (light - 0.13) / light) / light
+    ui.Color { r: c.r * factor, g: c.g * factor, b: c.b * factor, a: c.a }
+}
+
+priv fn tile(mut v: ui.View<Msg>, s: State, items: Vec<Item>, at: u64, box: Plot, mut hovered: Hover) {
+    let x = items[at]
+    let primary = box.group == REST
+    let parent = if primary { s.folder } else { s.tiles[box.group].id }
+    let id = x.id
+    let base = if primary { palette(x.rank) } else { palette(s.tiles[box.group].rank) }
+    let edge = box.pad
+    let w = box.w - edge.left - edge.right
+    let h = box.h - edge.top - edge.bottom
+    let split = primary && s.nested && w >= 114.0 && h >= 95.0 && !s.detail[at].is_empty()
+    let shade: f32 = if split { 0.46 } else if primary { 0.20 } else {
+        let steps: [f32; 6] = [0.07, 0.23, 0.34, 0.16, 0.29, 0.01]
+        steps[at % 6]
+    }
+    let caption = w >= 39.0 && h >= 22.0
+    let selected = s.selected != s.folder && id == s.selected
+    let hot = v.is_hovered(v.id_at("tile", at))
+    let linked = if primary { box.highlight is .Some(target) && target == id }
+        else { hovered is .Entry(row) && row == id }
+    let background = base.mix_srgb(color(BG), shade)
+    if hot || linked { background = background.mix_srgb(color(WHITE), 0.10) }
+    if caption { background = caption_background(background) }
+    if hot {
+        hovered = if id == REST { .Other { parent, bytes: x.bytes } } else { .Entry(id) }
+    }
+    let style = v.style(ui.Style { clip_children: true, pressed_opacity: .Some(0.82) })
+    v.col_at("tile", at, ui.Box {
+        w: .Fixed(box.w), h: .Fixed(box.h), style
+    }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect { x: edge.left, y: edge.top, w, h }
+            fill: background
+            border_w: if selected { 2.0 } else if linked { 1.0 } else { 0.0 }, border_color: color(WHITE)
+            radius: if primary { 7.0 } else { 3.5 }
+        })
+        if caption {
+            let name = if id == REST { "Other items" } else { s.tree.label(id) }
+            let big = primary && w >= 125.0 && h >= 76.0
+            let text_size: f32 = if big { 15.0 } else if primary { 13.0 } else { 11.5 }
+            let row_h: f32 = if split { 53.0 } else { h }
+            let inset: f32 = if split { 12.0 } else if primary && w >= 90.0 { 10.0 } else { 6.0 }
+            let space = w - 2.0 * inset
+            let both = space > 65.0 && row_h >= 48.0 && (primary || h > 69.0)
+            let top: f32 = if both && primary { 8.0 } else if h < 35.0 { 3.0 } else { 6.0 }
+            v.col("caption", ui.Box {
+                h: .Fixed(row_h + edge.top), gap: 2.0
+                pad: ui.Insets { left: inset + edge.left, right: inset + edge.right, top: top + edge.top, bottom: 0.0 }
+            }) { mut v =>
+                if id != REST && s.tree.nodes[id].kind == .File {
+                    file_label(mut v, "name", name, space, text_size, ui.FACE_SEMIBOLD, 0xffffff)
+                } else { clipped(mut v, "name", name, space, text_size, ui.FACE_SEMIBOLD, 0xffffff) }
+                if both {
+                    let size = format_size(x.bytes)
+                    let portion = percent(x.bytes, bytes(s.tree.nodes[parent], s.apparent))
+                    let detail = if primary && space >= 142.0 { "$size  ·  $portion" } else { size }
+                    clipped(mut v, "size", detail, space, 12.0, ui.FACE_MEDIUM, 0xeeeeff)
+                }
+            }
+            if split {
+                let kids = s.detail[at]
+                let inset_style = v.style(ui.Style { fade_enter: true, transition: .Curve(ui.motion.SWIFT.enter) })
+                v.col("inset", ui.Box { h: .Fill, style: inset_style }) { mut v =>
+                    draw_region(mut v, s, kids, 0, kids.len(), Plot {
+                        w: box.w, h: box.h - row_h - edge.top, group: at
+                        pad: ui.Insets { left: edge.left + 5.0, right: edge.right + 5.0, top: 0.0, bottom: edge.bottom + 5.0 }
+                    }, mut hovered)
+                }
+            }
+        }
+    }
+    if id == REST { v.on_click(.Rest { parent, limit: if primary { OUTER_LIMIT } else { INNER_LIMIT } }) }
+    else { v.on_click(.Visit(id)) }
+    context_target(mut v, id)
+}
+
+priv fn draw_region(mut v: ui.View<Msg>, s: State, items: Vec<Item>, start: u64, end: u64, box: Plot, mut hovered: Hover) {
+    if box.w <= 0.0 || box.h <= 0.0 || start >= end { return }
+    if end == start + 1 {
+        tile(mut v, s, items, start, box, mut hovered)
+        return
+    }
+    let (cut, fraction) = partition(items, start, end)
+    let (horizontal, a, b) = divide(box, fraction)
+    let spec = ui.Box { w: .Fixed(box.w), h: .Fixed(box.h) }
+    let g = if horizontal { v.open_row_at("split", start, spec) } else { v.open_col_at("split", start, spec) }
+    defer v.end(move g)
+    draw_region(mut v, s, items, start, cut, a, mut hovered)
+    draw_region(mut v, s, items, cut, end, b, mut hovered)
+}
+
+// A row can be several levels below the visible map. Resolve its top-level
+// tile once, before drawing any tile can change the hover for the footer.
+// None means no highlight. Some(REST) means the "Other items" tile.
+priv fn highlighted_tile(s: State, hovered: Hover) -> Option<u64> {
+    let .Entry(row) = hovered else { return .None }
+    let at = row
+    while at != 0 && s.tree.nodes[at].parent.to_u64() != s.folder {
+        at = s.tree.nodes[at].parent.to_u64()
+    }
+    if at == 0 || bytes(s.tree.nodes[at], s.apparent) == 0 { return .None }
+    for item in s.tiles {
+        if item.id == at { return .Some(at) }
+    }
+    .Some(REST)
+}
+
+pub fn treemap(mut v: ui.View<Msg>, s: State, w: f32, h: f32, mut hovered: Hover) {
+    if s.tiles.is_empty() {
+        let panel = fill(mut v, PANEL, 8.0)
+        v.col("empty", ui.Box { h: .Fill, style: panel, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            icon(mut v, s, "folder", .Folder, color(MUTED))
+            let msg = if s.rows().is_empty() && s.query.is_empty() && !s.largest { "No items to display" } else { "No space used in this view" }
+            label(mut v, "empty", msg, 14.0, ui.FACE_MEDIUM, MUTED)
+        }
+    } else {
+        let highlight = highlighted_tile(s, hovered)
+        let page = v.style(page_style())
+        v.col_at("region", s.folder, ui.Box { w: .Fixed(w), h: .Fixed(h), style: page }) { mut v =>
+            draw_region(mut v, s, s.tiles, 0, s.tiles.len(), Plot { w, h, highlight }, mut hovered)
+        }
+    }
+}
+
+test "row highlights distinguish grouped, nested, empty and unhovered entries" {
+    let t = Tree { root: "/" }
+    t.nodes.push(Node { first: 1, end: 4 })
+    t.nodes.push(Node { first: 4, end: 5 })
+    t.nodes.push(Node { kind: .File, disk: 10 })
+    t.nodes.push(Node { kind: .File })
+    t.nodes.push(Node { parent: 1, kind: .File, disk: 90 })
+    aggregate(mut t)
+    let s = State { tree: move t, target: "/", tiles: [Item { id: 1, bytes: 90 }, Item { id: REST, bytes: 10 }] }
+    assert highlighted_tile(s, .None) is .None
+    assert highlighted_tile(s, .Entry(4)) == .Some(1)
+    assert highlighted_tile(s, .Entry(2)) == .Some(REST)
+    assert highlighted_tile(s, .Entry(3)) is .None
+}

@@ -1,0 +1,194 @@
+namespace blooddisk
+
+priv fn place_style(mut v: ui.View<Msg>, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: 8.0, transition: .Curve(ui.motion.SWIFT.enter)
+        bg: if selected { .Some(color(0x39242f)) } else { .None }
+        hover_bg: .Some(color(if selected { 0x462936 } else { HOVER }))
+        pressed_bg: .Some(color(ACTIVE))
+    })
+}
+
+priv fn shortcut(mut v: ui.View<Msg>, s: State, key: str, glyph: Icon, title: str, path: str) {
+    let selected = s.picker.path == path
+    let row = place_style(mut v, selected)
+    v.row(key, ui.Box { style: row, h: .Fixed(39.0), pad: ui.Insets.xy(12.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
+        icon(mut v, s, "shortcut", glyph, color(if selected { ACCENT } else { INK }))
+        label(mut v, "name", title, 13.5, ui.FACE_MEDIUM, if selected { 0xff8595 } else { WHITE })
+    }
+    v.on_click(.Browse(path.clone()))
+}
+
+priv fn volume_row(mut v: ui.View<Msg>, s: State, i: u64, width: f32) {
+    let group = s.picker.groups[i]
+    let disk = s.picker.volumes[group[0]]
+    let multi = group.len() > 1
+    let selected = !multi && s.picker.path == disk.path
+    let row = if multi { ui.StyleId.none() } else { place_style(mut v, selected) }
+    let space = disk.space
+    let h: f32 = if space.total == 0 { 53.0 } else { 68.0 }
+    v.row_at("volume", i, ui.Box {
+        h: .Fixed(h), align: .Center, style: row, pad: ui.Insets.xy(12.0, 0.0), gap: 12.0
+    }) { mut v =>
+        icon(mut v, s, "icon", disk.glyph, color(if selected { ACCENT } else { INK }))
+        v.col("summary", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                clipped(mut v, "name", if multi { disk.device } else { disk.name }, width - 173.0, 13.5, ui.FACE_SEMIBOLD, WHITE)
+                v.space()
+                clipped(mut v, "device", if multi { "Btrfs" } else { disk.device }, 87.0, 11.0, ui.FACE_REGULAR, MUTED)
+            }
+            if space.total > 0 {
+                capacity_bar(mut v, width - 78.0, space)
+                let detail = "${format_size(space.available)} free of ${format_size(space.total)}"
+                clipped(mut v, "space", detail, width - 77.0, 11.5, ui.FACE_REGULAR, MUTED)
+            } else {
+                clipped(mut v, "devicepath", disk.path, width - 77.0, 12.0, ui.FACE_REGULAR, MUTED)
+            }
+        }
+    }
+    if !multi { v.on_click(.Browse(disk.path.clone())); return }
+    for j in group {
+        let sub = s.picker.volumes[j]
+        let active = sub.path == s.picker.path
+        let child = place_style(mut v, active)
+        v.row_at("subvolume", j, ui.Box {
+            h: .Fixed(31.0), align: .Center, gap: 7.0, style: child
+            pad: ui.Insets { left: 21.0, right: 12.0, top: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            icon(mut v, s, "tree", .Tree, color(if active { ACCENT } else { MUTED }))
+            clipped(mut v, "name", sub.name, width - 173.0, 12.5, ui.FACE_MEDIUM, if active { 0xff8595 } else { INK })
+            v.space()
+            clipped(mut v, "mount", sub.path, 82.0, 11.5, ui.FACE_REGULAR, MUTED)
+        }
+        v.on_click(.Browse(sub.path.clone()))
+    }
+}
+
+priv fn locations(mut v: ui.View<Msg>, s: State, width: f32) {
+    let panel = panel_style(mut v, 12.0)
+    v.col("locations", ui.Box { w: .Fixed(width), h: .Fill, style: panel }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(53.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            label(mut v, "places", "Locations", 15.0, ui.FACE_SEMIBOLD, WHITE)
+            v.space()
+            tool(mut v, s, "refresh", "Refresh volumes", .Refresh, true, .Refresh)
+        }
+        rule(mut v, "edge")
+        v.scroll("devices", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.all(10.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            shortcut(mut v, s, "home", .Home, "Home", s.picker.home)
+            if !s.picker.downloads.is_empty() { shortcut(mut v, s, "downloads", .Download, "Downloads", s.picker.downloads) }
+            v.row("section", ui.Box { h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                label(mut v, "devices", "Mounted volumes", 12.0, ui.FACE_MEDIUM, MUTED)
+            }
+            for i in 0..s.picker.groups.len() { volume_row(mut v, s, i, width) }
+            if s.picker.volumes.is_empty() { shortcut(mut v, s, "system", .Monitor, "System", "/") }
+        }
+    }
+}
+
+priv fn directory_rows(mut v: ui.View<Msg>, s: State, width: f32) {
+    let p = s.picker
+    let count = p.folders.len()
+    let start = p.page * PAGE
+    let end = std.num.min(start + PAGE, count)
+    if count == 0 {
+        v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 10.0 }) { mut v =>
+            icon(mut v, s, "empty-folder", .Browse, color(MUTED))
+            if !p.error.is_empty() {
+                label(mut v, "error", p.error, 13.0, ui.FACE_MEDIUM, WARNING)
+            } else if p.has_hidden && !p.hidden {
+                label(mut v, "message", "Only hidden folders here", 13.0, ui.FACE_MEDIUM, MUTED)
+                action(mut v, s, "show", .Eye, "Show hidden folders", .Secondary, .Hidden)
+            } else {
+                label(mut v, "message", "No subfolders", 13.0, ui.FACE_MEDIUM, INK)
+                label(mut v, "hint", "Scan here to see files in this folder", 12.0, ui.FACE_REGULAR, MUTED)
+            }
+        }
+        return
+    }
+    let scroll = v.style(page_style())
+    let row = place_style(mut v, false)
+    let key = "folders-${p.path}-${p.page}-${p.hidden}"
+    v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets.all(9.0), style: scroll }) { mut v =>
+        for i in start..end {
+            let name = p.folders[i]
+            v.row_at("folder", i, ui.Box {
+                h: .Fixed(43.0), style: row, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0)
+            }) { mut v =>
+                icon(mut v, s, "glyph", .Folder, palette(0))
+                clipped(mut v, "label", display_text(name), width - 116.0, 13.5, ui.FACE_MEDIUM, INK)
+                v.space()
+                icon(mut v, s, "enter", .Arrow, color(DIM))
+            }
+            v.on_click(.Browse(std.path.join(p.path, name)))
+        }
+    }
+    pagination(mut v, s, p.page, count, false)
+}
+
+priv fn directory_browser(mut v: ui.View<Msg>, s: State, width: f32) {
+    let p = s.picker
+    let panel = panel_style(mut v, 12.0)
+    v.col("browser", ui.Box { w: .Fixed(width), h: .Fill, style: panel }) { mut v =>
+        v.row("path", ui.Box { h: .Fixed(53.0), pad: ui.Insets.xy(14.0, 0.0), gap: 9.0, align: .Center }) { mut v =>
+            tool(mut v, s, "back", "Back", .Back, !p.back.is_empty(), .Back)
+            tool(mut v, s, "forward", "Forward", .Arrow, !p.forward.is_empty(), .Forward)
+            tool(mut v, s, "up", "Parent folder", .Up, p.path != "/", .Up)
+            divider(mut v, "sep", 20.0)
+            path_label(mut v, "name", display_text(p.path), width - 232.0, 13.0, WHITE)
+            v.space()
+            let hidden = if p.hidden { "Hide hidden folders" } else { "Show hidden folders" }
+            tool(mut v, s, "hidden", hidden, if p.hidden { .Hidden } else { .Eye }, true, .Hidden)
+        }
+        rule(mut v, "edge")
+        directory_rows(mut v, s, width)
+        rule(mut v, "bottom")
+        v.row("confirm", ui.Box { h: .Fixed(65.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if !s.notice.is_empty() {
+                clipped(mut v, "notice", s.notice, width - 195.0, 12.5, ui.FACE_MEDIUM, 0xffbb95)
+            } else {
+                let title = if p.path == "/" { "System" } else { std.path.file_name(p.path) ?? "/" }
+                let count = p.folders.len()
+                let detail = if count == 0 && p.has_hidden { "Hidden folders only" }
+                    else if count == 1 { "1 subfolder" } else { "${grouped(count)} subfolders" }
+                v.col("target", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                    clipped(mut v, "title", display_text(title), width - 195.0, 13.0, ui.FACE_MEDIUM, WHITE)
+                    if p.error.is_empty() { label(mut v, "count", detail, 12.0, ui.FACE_REGULAR, MUTED) }
+                }
+            }
+            v.space()
+            if p.error.is_empty() { action(mut v, s, "go", .Scan, "Scan here", .Primary, .Start) }
+            else { action(mut v, s, "retry", .Refresh, "Try again", .Secondary, .Refresh) }
+        }
+    }
+}
+
+pub fn picker_view(mut v: ui.View<Msg>, s: State, width: f32, height: f32) {
+    let bar = fill(mut v, BAR, 0.0)
+    v.row("topbar", ui.Box { h: .Fixed(66.0), pad: ui.Insets.xy(24.0, 0.0), gap: 10.0, align: .Center, style: bar }) { mut v =>
+        logo(mut v, s, 34.0)
+        label(mut v, "brand", "BloodDisk", 20.0, ui.FACE_BOLD, WHITE)
+        v.space()
+        if !s.tree.nodes.is_empty() { action(mut v, s, "resume", .Back, "Back to results", .Secondary, .Escape) }
+        action(mut v, s, "open", .Browse, "Browse…", .Secondary, .Dialog)
+    }
+    rule(mut v, "separator")
+    let w = std.num.min(1080.0, width - 48.0)
+    let side = (width - w) / 2.0
+    let left = std.num.clamp(w * 0.338, 280.0, 366.0)
+    let tight = height < 650.0
+    let h: f32 = if tight { 61.0 } else { 92.0 }
+    v.row("head", ui.Box { h: .Fixed(h), pad: ui.Insets.xy(side, 0.0), align: .Center }) { mut v =>
+        label(mut v, "heading", "Choose what to scan", if tight { 22.0 } else { 27.0 }, ui.FACE_SEMIBOLD, WHITE)
+        v.space()
+        if width >= 930.0 {
+            let hint = if s.picker.hidden { "Hide hidden folders" } else { "Show hidden folders" }
+            label(mut v, "shortcut", "Ctrl+H  ·  $hint", 12.0, ui.FACE_MEDIUM, MUTED)
+        }
+    }
+    v.row("panels", ui.Box {
+        gap: 18.0, pad: ui.Insets.xy(side, 0.0), h: .Fixed(height - 67.0 - h - 24.0), style: v.style(page_style())
+    }) { mut v =>
+        locations(mut v, s, left)
+        directory_browser(mut v, s, w - left - 18.0)
+    }
+}

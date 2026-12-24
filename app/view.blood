@@ -1,0 +1,286 @@
+namespace blooddisk
+
+// A grouped tile has a real size and parent, but no file actions of its own.
+@derive(Copy)
+pub enum Hover {
+    None
+    Entry(u64)
+    Other { parent: u64, bytes: u64 }
+}
+
+priv fn row_scope(s: State) -> str {
+    "rows-${s.folder}-${s.page}-${s.largest}-${s.apparent}-${s.remainder}-${s.query}"
+}
+
+// Read the previous frame's list hit before drawing the map. This lets
+// either panel highlight the other without a message or an extra frame.
+priv fn row_hover(mut v: ui.View<Msg>, s: State, key: str) -> Hover {
+    if s.problems || !(s.popup is .Closed) { return .None }
+    let hot = v.hovered()
+    if hot.is_none() { return .None }
+    let items = v.scope_id().child("list-panel").child(key).child("item")
+    let rows = s.rows()
+    let begin = s.page * PAGE
+    for i in begin..std.num.min(rows.len(), begin + PAGE) {
+        let id = items.index(rows[i].id)
+        if hot == id || hot == id.child("expand") { return .Entry(rows[i].id) }
+    }
+    .None
+}
+
+priv fn row_summary(mut v: ui.View<Msg>, s: State, item: Item, total: u64, width: f32, ink: ui.Color) {
+    let n = s.tree.nodes[item.id]
+    let size = format_size(item.bytes)
+    let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    let room = width - v.measure_text(size, font) - 10.0
+    let ratio: f32 = if total > 0 { item.bytes.to_f32() / total.to_f32() } else { 0.0 }
+    v.col("summary", ui.Box { gap: if s.largest { 3.0 } else { 6.0 } }) { mut v =>
+        v.row("values", ui.Box { align: .Center }) { mut v =>
+            let title = s.tree.label(item.id)
+            let tone = if n.status == .Incomplete { WARNING } else { WHITE }
+            if n.kind == .File { file_label(mut v, "name", title, room, 13.0, ui.FACE_MEDIUM, tone) }
+            else { clipped(mut v, "name", title, room, 13.0, ui.FACE_MEDIUM, tone) }
+            v.space()
+            label(mut v, "size", size, 13.0, ui.FACE_MEDIUM, INK)
+        }
+        if s.largest {
+            let path = current_path(s, n.parent.to_u64())
+            path_label(mut v, "location", path, width, 11.5, MUTED)
+        }
+        v.row("proportion", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            let track = fill(mut v, LINE, 2.0)
+            v.row("bar", ui.Box { h: .Fixed(4.0), style: track }) { mut v =>
+                if item.bytes > 0 {
+                    let amount = std.num.max(2.0, (width - 55.0) * ratio)
+                    let bar = v.style(ui.Style { bg: .Some(ink), radius: 2.0 })
+                    v.rect("filled", ui.Box { w: .Fixed(amount), h: .Fixed(4.0), style: bar })
+                }
+            }
+            let pct = ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Right)
+            let st = v.style(ui.Style { font: pct, color: .Some(color(MUTED)) })
+            v.text_box("percent", percent(item.bytes, total), .Fixed(46.0), .Hug, st)
+        }
+    }
+}
+
+priv fn list_row(mut v: ui.View<Msg>, s: State, item: Item, width: f32, hovered: Hover) {
+    let n = s.tree.nodes[item.id]
+    let parent = if s.largest { s.folder } else { n.parent.to_u64() }
+    let total = bytes(s.tree.nodes[parent], s.apparent)
+    let ink = palette(item.rank)
+    let active = s.selected == item.id || (hovered is .Entry(id) && id == item.id)
+    let st = v.style(ui.Style {
+        transition: .Curve(ui.motion.SWIFT.enter), fade_enter: !s.filtering
+        radius: 6.0, bg: if active { .Some(color(ACTIVE)) } else { .None }
+        hover_bg: .Some(color(HOVER)), pressed_bg: .Some(color(ACTIVE))
+    })
+    let kind: Icon = match n.kind { .Directory => .Folder, .Link => .Link, _ => .File }
+    let indent = 14.0 * std.num.min(item.depth, 5).to_f32()
+    v.row_at("item", item.id, ui.Box {
+        h: .Fixed(if s.largest { 64.0 } else { 50.0 }), align: .Center, style: st, gap: 10.0
+        pad: ui.Insets { left: 10.0 + indent, top: 0.0, right: 6.0, bottom: 0.0 }
+    }) { mut v =>
+        icon(mut v, s, "kind", kind, ink)
+        // List insets (14), row padding (16), icon (20) and gap (10).
+        // Only Contents reserves a trailing expansion control and its gap.
+        let summary_width = width - 60.0 - indent - (if s.largest { 0.0 } else { 36.0 })
+        row_summary(mut v, s, item, total, summary_width, ink)
+        if n.kind == .Directory && n.first != n.end && s.query.is_empty() {
+            let open = s.expanded.contains(item.id)
+            let arrow = v.style(ui.Style { hover_bg: .Some(color(ACTIVE)), radius: 5.0 })
+            v.row("expand", ui.Box {
+                w: .Fixed(26.0), h: .Fixed(28.0), style: arrow, align: .Center, justify: .Center
+            }) { mut v =>
+                icon(mut v, s, "go", if open { .Down } else { .Arrow }, color(if open { WHITE } else { MUTED }))
+            }
+            v.on_click(.Expand(item.id))
+            v.describe(if open { ui.EXPANDED } else { 0 }, if open { "Collapse folder" } else { "Expand folder" })
+        } else if !s.largest { v.spacer("blank", .Fixed(26.0), .Fixed(1.0)) }
+    }
+    v.on_click(.Visit(item.id))
+    context_target(mut v, item.id)
+}
+
+priv fn scan_details(mut v: ui.View<Msg>, s: State, width: f32, mut hovered: Hover) {
+    let panel = panel_style(mut v, 10.0)
+    v.col("problems", ui.Box { w: .Fixed(width), h: .Fill, style: panel }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(51.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            label(mut v, "title", "Scan details", 15.0, ui.FACE_SEMIBOLD, WHITE)
+            v.space()
+            tool(mut v, s, "dismiss", "Close details", .Close, true, .Problems)
+        }
+        rule(mut v, "rule")
+        let clip = v.style(ui.Style { clip_children: true })
+        let row = v.style(ui.Style { hover_bg: .Some(color(HOVER)), radius: 5.0 })
+        v.scroll("paths", ui.Box { style: clip, h: .Fill, pad: ui.Insets.all(7.0) }) { mut v =>
+            for ix in 0..std.num.min(128u64, s.tree.issues.len()) {
+                let issue = s.tree.issues[ix]
+                let i = issue.directory
+                let path = current_path(s, i)
+                let why = if issue.code != 0 { scan_error(issue.code) }
+                    else if issue.errors > 0 { "Unreadable entries · ${issue.errors}" }
+                    else { "Mounts or repeated folders skipped · ${issue.skipped}" }
+                let key = v.id_at("problem", i)
+                if v.is_hovered(key) { hovered = .Entry(i) }
+                v.col_at("problem", i, ui.Box { style: row, pad: ui.Insets.all(9.0), gap: 4.0 }) { mut v =>
+                    path_label(mut v, "path", path, width - 40.0, 13.0, WHITE)
+                    label(mut v, "why", why, 12.0, ui.FACE_REGULAR, WARNING)
+                }
+                v.on_click(.Visit(i))
+            }
+            if s.tree.issues.len() > 128 {
+                label(mut v, "limit", "Showing the first 128 affected folders", 12.0, ui.FACE_REGULAR, MUTED)
+            }
+        }
+    }
+}
+
+priv fn contents(mut v: ui.View<Msg>, s: State, width: f32, key: str, mut hovered: Hover) {
+    if s.problems { scan_details(mut v, s, width, mut hovered); return }
+    let panel = panel_style(mut v, 10.0)
+    v.col("list-panel", ui.Box { w: .Fixed(width), h: .Fill, style: panel }) { mut v =>
+        v.row("tabs", ui.Box { h: .Fixed(51.0), pad: ui.Insets.xy(11.0, 0.0), gap: 3.0, align: .Center }) { mut v =>
+            tabs(mut v, "Contents", "Largest files", s.largest, .Largest(false), .Largest(true))
+            v.space()
+            let title = if s.filtering { "Close filter" } else { "Filter by name" }
+            let click: Msg = if s.filtering { .CloseSearch } else { .Search }
+            tool(mut v, s, "search", title, if s.filtering { .Close } else { .Search }, true, move click)
+        }
+        if s.remainder > 0 {
+            v.row("remaining", ui.Box { h: .Fixed(36.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center }) { mut v =>
+                label(mut v, "caption", "Other items", 13.0, ui.FACE_MEDIUM, INK)
+                v.space()
+                tool(mut v, s, "all", "Show all items", .Close, true, .Largest(false))
+            }
+        }
+        if s.filtering {
+            let st = v.style(ui.Style {
+                bg: .Some(color(BG)), color: .Some(color(WHITE)), radius: 6.0, pad: ui.Insets.xy(8.0, 4.0)
+            })
+            v.row("find", ui.Box { h: .Fixed(45.0), pad: ui.Insets.xy(12.0, 0.0), style: v.style(page_style()) }) { mut v =>
+                v.field("query", "Filter by name", s.query, ui.FieldSpec { style: st }) { move text => .Filter(move text) }
+            }
+        }
+        rule(mut v, "rule")
+        let rows = s.rows()
+        let begin = s.page * PAGE
+        let end = std.num.min(rows.len(), begin + PAGE)
+        if rows.is_empty() {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                let empty = if !s.query.is_empty() { "No matching names" }
+                    else if s.largest { "No files in this folder or its subfolders" }
+                    else if s.tree.nodes[s.folder].status == .Incomplete { "Unable to read all items" }
+                    else { "This folder is empty" }
+                label(mut v, "message", empty, 13.0, ui.FACE_MEDIUM, MUTED)
+            }
+        } else {
+            let scroll = v.style(if s.filtering { ui.Style { clip_children: true } } else { page_style() })
+            v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets.all(7.0), style: scroll }) { mut v =>
+                for i in begin..end {
+                    list_row(mut v, s, rows[i], width, hovered)
+                }
+            }
+        }
+        pagination(mut v, s, s.page, rows.len(), s.largest && rows.len() == MAX_FILES)
+    }
+}
+
+priv fn map_pane(mut v: ui.View<Msg>, s: State, w: f32, h: f32, mut hovered: Hover) {
+    v.col("map", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed(50.0), gap: 9.0, align: .Center }) { mut v =>
+            icon(mut v, s, "treemap", .Map, color(MUTED))
+            label(mut v, "title", "Treemap", 16.0, ui.FACE_SEMIBOLD, WHITE)
+            v.space()
+            let chip = v.style(ui.Style {
+                radius: 6.0, hover_bg: .Some(color(HOVER)), pressed_bg: .Some(color(ACTIVE))
+            })
+            v.row("nested", ui.Box { w: .Hug, h: .Fixed(30.0), pad: ui.Insets.xy(7.0, 0.0), gap: 7.0, align: .Center, style: chip }) { mut v =>
+                icon(mut v, s, "layers", .Layers, color(if s.nested { INK } else { MUTED }))
+                label(mut v, "toggle", "Subfolders", 12.5, ui.FACE_MEDIUM, INK)
+                let toggle = v.style(ui.Style { bg: .Some(color(if s.nested { ACCENT } else { ACTIVE })), radius: 8.0, transition: .Curve(ui.motion.SWIFT.enter) })
+                v.row("switch", ui.Box {
+                    w: .Fixed(28.0), h: .Fixed(16.0), style: toggle, align: .Center
+                    justify: if s.nested { .End } else { .Start }, pad: ui.Insets.all(2.0)
+                }) { mut v =>
+                    let circle = v.style(ui.Style { bg: .Some(color(WHITE)), radius: 6.0, transition: .Curve(ui.motion.POP.enter) })
+                    v.rect("knob", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: circle })
+                }
+            }
+            v.on_click(.Nested)
+            v.describe(if s.nested { ui.CHECKED } else { 0 }, "Show subfolders")
+        }
+        treemap(mut v, s, w, h - 50.0, mut hovered)
+    }
+}
+
+priv fn placeholder(mut v: ui.View<Msg>, s: State, width: f32) {
+    v.col("wait", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 14.0 }) { mut v =>
+        logo(mut v, s, 34.0)
+        let title = if s.notice.is_empty() { "No scan available" } else { s.notice.clone() }
+        clipped(mut v, "title", title, width - 60.0, 23.0, ui.FACE_SEMIBOLD, WHITE)
+        path_label(mut v, "target", display_text(s.target), width - 90.0, 14.0, MUTED)
+        v.row("actions", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+            action(mut v, s, "retry", .Refresh, "Try again", .Secondary, .Refresh)
+            action(mut v, s, "browse", .Pick, "Choose a folder", .Primary, .Choose)
+        }
+    }
+}
+
+pub fn draw(_window: u8, s: State, mut v: ui.View<Msg>) {
+    v.stack("window", ui.Box.fill()) { mut v =>
+        content(mut v, s)
+        popup_view(mut v, s)
+    }
+}
+
+priv fn content(mut v: ui.View<Msg>, s: State) {
+    let width = v.width()
+    let height = v.height()
+    let st = v.style(ui.Style { bg: .Some(color(BG)), clip_children: true })
+    let hovered: Hover = .None
+    v.col("root", ui.Box { h: .Fill, style: st }) { mut v =>
+        if s.picker.visible && !s.scanning {
+            picker_view(mut v, s, width, height)
+            return
+        }
+        toolbar(mut v, s, width)
+        rule(mut v, "line")
+        if s.show_progress {
+            progress_view(mut v, s, width)
+        } else if s.tree.nodes.is_empty() {
+            placeholder(mut v, s, width)
+        } else {
+            metrics(mut v, s, width)
+            let right = std.num.clamp(width * 0.34, 320.0, 520.0)
+            let w = std.num.max(1.0, width - right - 68.0)
+            let h = std.num.max(80.0, height - 228.0)
+            v.row("workspace", ui.Box { h: .Fixed(h), gap: 20.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+                let key = row_scope(s)
+                hovered = row_hover(mut v, s, key)
+                map_pane(mut v, s, w, h, mut hovered)
+                contents(mut v, s, right, key, mut hovered)
+            }
+            v.space()
+            rule(mut v, "status-edge")
+            bottom_bar(mut v, s, hovered, width)
+        }
+    }
+    let ctrl = ui.Mods { cmd: true }
+    let plain = ui.Mods {}
+    v.key(.Char('o'), ctrl, .Choose)
+    v.key(.Char('q'), ctrl, .Quit)
+    v.key(.Char('r'), ctrl, .Refresh)
+    v.key(.Char('f'), ctrl, .Search)
+    // Let the native text field keep its own clipboard shortcuts.
+    if !s.filtering && !s.picker.visible { v.key(.Char('c'), ctrl, .CopyPath) }
+    v.key(.F(5), plain, .Refresh)
+    v.key(.Escape, plain, .Escape)
+    if s.picker.visible {
+        v.key(.Char('h'), ctrl, .Hidden)
+        v.key(.Enter, plain, .Start)
+    }
+    if !s.filtering || s.picker.visible { v.key(.Backspace, plain, .Up) }
+    v.key(.Left, ui.Mods { opt: true }, .Back)
+    v.key(.Right, ui.Mods { opt: true }, .Forward)
+    v.key(.Up, ui.Mods { opt: true }, .Up)
+}

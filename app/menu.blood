@@ -1,0 +1,157 @@
+namespace blooddisk
+
+// Attach to the same control as the primary click. Consume right presses
+// on "Other items" so they cannot bubble to the containing directory.
+pub fn context_target(mut v: ui.View<Msg>, id: u64) {
+    v.on_input(|move e| {
+        match e.kind {
+            .Down { button: .Right, .. } => {
+                if id == REST { return .Take }
+                .Send(.Context { id, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            }
+            _ => .Pass
+        }
+    })
+}
+
+priv fn menu_item(mut v: ui.View<Msg>, s: State, key: str, glyph: Icon, text: str, danger: bool, move msg: Msg) {
+    let ink = if danger { ACCENT } else { INK }
+    let st = v.style(ui.Style {
+        radius: 6.0, hover_bg: .Some(color(if danger { 0x462936 } else { ACTIVE }))
+        pressed_bg: .Some(color(BG))
+    })
+    v.row(key, ui.Box { h: .Fixed(37.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+        icon(mut v, s, "glyph", glyph, color(ink))
+        label(mut v, "text", text, 13.0, ui.FACE_MEDIUM, ink)
+        if msg is .CopyPath {
+            v.space()
+            label(mut v, "shortcut", "Ctrl+C", 11.5, ui.FACE_MEDIUM, MUTED)
+        }
+    }
+    v.on_click(move msg)
+}
+
+priv fn surface(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true, blocks_input: true, radius: 12.0
+        bg: .Some(color(0x22242e)), border: .Some(color(0x424652)), border_w: 1.0
+        shadow_blur: 24.0, shadow_alpha: 0.45, shadow_dy: 7.0
+        fade_enter: true, enter_dy: 4.0, transition: .Curve(ui.motion.SWIFT.enter)
+    })
+}
+
+priv fn popup_keys(mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+    v.key(.Left, ui.Mods { opt: true }, .Dismiss)
+    v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
+}
+
+priv fn menu(mut v: ui.View<Msg>, s: State, id: u64, x: f32, y: f32) {
+    let removable = can_remove(s, id)
+    let w: f32 = 232.0
+    let h: f32 = if removable { 195.0 } else { 120.0 }
+    let inset = ui.Insets {
+        left: std.num.clamp(x, 8.0, v.width() - w - 8.0)
+        top: std.num.clamp(y, 8.0, v.height() - h - 8.0)
+        right: 0.0, bottom: 0.0
+    }
+    v.col("position", ui.Box { pad: inset, h: .Fill }) { mut v =>
+        let st = surface(mut v)
+        v.col("menu", ui.Box { w: .Fixed(w), pad: ui.Insets.all(6.0), style: st }) { mut v =>
+            popup_keys(mut v)
+            v.key(.Char('c'), ui.Mods { cmd: true }, .CopyPath)
+            v.row("heading", ui.Box { h: .Fixed(33.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                if id == 0 { path_label(mut v, "name", s.tree.label(id), w - 36.0, 12.0, MUTED) }
+                else { file_label(mut v, "name", s.tree.label(id), w - 36.0, 12.0, ui.FACE_SEMIBOLD, MUTED) }
+            }
+            rule(mut v, "line")
+            menu_item(mut v, s, "open", .Open, "Open in file manager", false, .Reveal)
+            menu_item(mut v, s, "copy", .Copy, "Copy path", false, .CopyPath)
+            if removable {
+                rule(mut v, "removal")
+                menu_item(mut v, s, "trash", .Trash, "Move to Trash…", false, .AskRemove(.Trash))
+                menu_item(mut v, s, "delete", .Shredder, "Delete permanently…", true, .AskRemove(.Permanent))
+            }
+        }
+    }
+}
+
+priv fn removal_detail(n: Node, kind: RemovalKind) -> str {
+    if kind == .Permanent {
+        if n.kind == .Link { return "Only the symbolic link will be deleted. Its target stays intact." }
+        if n.kind == .Directory {
+            let count = n.items()
+            if count == 0 { return "This empty folder will be deleted." }
+            let contents = if count == 1 { "1 item" } else { "${grouped(count)} items" }
+            return "This folder and $contents inside it will be deleted."
+        }
+        if n.status == .Shared || n.status == .Duplicate { return "Other hard links to this file will remain." }
+        return "This file will be deleted from its current location."
+    }
+    if n.kind == .Directory { return "The folder and everything inside it will move to Trash." }
+    if n.kind == .Link { return "Only the symbolic link will move to Trash." }
+    "You can restore this file from Trash."
+}
+
+priv fn confirmation(mut v: ui.View<Msg>, s: State, request: Removal, ready: bool) {
+    let id = request.id
+    let n = s.tree.nodes[id]
+    let name = s.tree.label(id)
+    let path = current_path(s, id)
+    let permanent = request.kind == .Permanent
+    let glyph: Icon = if permanent { .Shredder } else { .Trash }
+    let verb = if permanent { "Delete permanently" } else { "Move to Trash" }
+    v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let st = surface(mut v)
+        v.col("confirm", ui.Box { w: .Fixed(462.0), pad: ui.Insets.all(22.0), gap: 16.0, style: st }) { mut v =>
+            v.describe_dialog()
+            popup_keys(mut v)
+            v.row("title", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                icon(mut v, s, "icon", glyph, color(ACCENT))
+                label(mut v, "title", "$verb?", 20.0, ui.FACE_BOLD, WHITE)
+            }
+            let target = fill(mut v, BAR, 7.0)
+            v.col("item", ui.Box { style: target, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.row("name", ui.Box { align: .Center }) { mut v =>
+                    file_label(mut v, "entry", name, 285.0, 14.0, ui.FACE_SEMIBOLD, WHITE)
+                    v.space()
+                    let size = if n.status == .Duplicate { "Hard link" } else { format_size(bytes(n, s.apparent)) }
+                    label(mut v, "size", size, 13.0, ui.FACE_MEDIUM, INK)
+                }
+                path_label(mut v, "path", path, 392.0, 12.0, MUTED)
+            }
+            v.col("details", ui.Box { gap: 5.0 }) { mut v =>
+                label(mut v, "what", removal_detail(n, request.kind), 13.0, ui.FACE_REGULAR, INK)
+                if permanent {
+                    label(mut v, "warning", "This skips Trash and can’t be undone.", 13.0, ui.FACE_SEMIBOLD, WARNING)
+                }
+            }
+            v.row("controls", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.space()
+                action(mut v, s, "cancel", .Close, "Cancel", .Secondary, .Dismiss)
+                let style: ActionStyle = if ready { .Primary } else { .Disabled }
+                action(mut v, s, "confirm", glyph, verb, style, .Remove(request.kind))
+            }
+        }
+    }
+}
+
+pub fn popup_view(mut v: ui.View<Msg>, s: State) {
+    if s.popup is .Closed { return }
+    let confirm = s.popup is .Confirm { .. }
+    let overlay = v.style(ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(ui.Color.from_rgb(0x080910, if confirm { 0.68 } else { 0.0 }))
+        transition: .Curve(ui.motion.LEAD.enter)
+    })
+    v.stack("popup", ui.Box { h: .Fill, style: overlay }) { mut v =>
+        v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Dismiss)
+        v.decorative()
+        match s.popup {
+            .Menu { id, x, y } => menu(mut v, s, id, x, y)
+            .Confirm { request, ready } => confirmation(mut v, s, request, ready)
+            .Closed => {}
+        }
+    }
+}

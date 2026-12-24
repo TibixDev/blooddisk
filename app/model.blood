@@ -1,0 +1,366 @@
+namespace blooddisk
+
+pub const PAGE: u64 = 64
+pub const MAX_FILES: u64 = 256
+pub const REST: u64 = std.u64.MAX
+pub const OUTER_LIMIT: u64 = 24
+pub const INNER_LIMIT: u64 = 20
+
+@derive(Copy)
+pub struct Item {
+    pub id: u64
+    pub bytes: u64
+    pub rank: u64 = 0
+    pub depth: u64 = 0
+}
+
+pub struct State {
+    pub art: Art = Art {}
+    pub tree: Tree
+    pub target: str
+    pub pending: bool = true
+    pub branch: u64 = REST
+    pub popup: Popup = .Closed
+    pub removal: Option<Removal> = .None
+    pub clipboard: str = ""
+    pub feedback: str = ""
+    pub scanning: bool = false
+    pub show_progress: bool = false
+    pub cancel: bool = false
+    pub picker: Picker = Picker {}
+    pub space: Capacity = Capacity {}
+    pub focused: bool = false
+    pub progress: Progress = Progress {}
+    pub notice: str = ""
+    pub folder: u64 = 0
+    pub selected: u64 = 0
+    pub back: Vec<u64> = []
+    pub forward: Vec<u64> = []
+    pub apparent: bool = false
+    pub nested: bool = true
+    pub largest: bool = false
+    pub filtering: bool = false
+    pub problems: bool = false
+    pub query: str = ""
+    pub page: u64 = 0
+    pub expanded: Set<u64> = Set.new()
+    pub remainder: u64 = 0
+    // Keep a single sorted list for the current directory. Only filtered,
+    // expanded or largest-file views need a second list.
+    pub entries: Vec<Item> = []
+    pub subset: Vec<Item> = []
+    pub tiles: Vec<Item> = []
+    pub detail: Vec<Vec<Item>> = []
+}
+
+pub fn bytes(n: Node, apparent: bool) -> u64 {
+    if apparent { n.apparent } else { n.disk }
+}
+
+pub fn current_path(s: State, id: u64) -> str {
+    if s.tree.nodes.is_empty() { return s.target.clone() }
+    display_text(s.tree.path(id))
+}
+
+priv fn biggest_first(a: Item, b: Item) -> std.Ordering {
+    b.bytes.cmp(a.bytes).then(a.id.cmp(b.id))
+}
+
+priv fn children(t: Tree, folder: u64, apparent: bool) -> Vec<Item> {
+    let n = t.nodes[folder]
+    let out: Vec<Item> = Vec.with_capacity((n.end - n.first).to_u64())
+    for i in n.first.to_u64()..n.end.to_u64() {
+        out.push(Item { id: i, bytes: bytes(t.nodes[i], apparent) })
+    }
+    out.sort_by(biggest_first)
+    for i in 0..out.len() { out[i].rank = i }
+    move out
+}
+
+// Bound the geometry independently of directory size. Small remaining entries
+// keep their area and stay individually accessible in the directory list.
+pub fn tile_items(sorted: Vec<Item>, limit: u64) -> Vec<Item> {
+    let result: Vec<Item> = []
+    let rest: u64 = 0
+    for item in sorted {
+        if item.bytes == 0 { break }
+        if result.len() < limit { result.push(item) } else { rest += item.bytes }
+    }
+    if rest != 0 {
+        result.push(Item { id: REST, bytes: rest, rank: REST })
+        result.sort_by(biggest_first)
+    }
+    move result
+}
+
+// Keep the lowest-priority candidate at the root, including the tie-break
+// on node id. Sorting the winners then matches a full sort followed by a cut.
+priv fn keep_largest(mut heap: Vec<Item>, x: Item, limit: u64) {
+    if heap.len() < limit {
+        let i = heap.len()
+        heap.push(x)
+        while i > 0 {
+            let parent = (i - 1) / 2
+            if biggest_first(heap[parent], x) != .Less { break }
+            heap[i] = heap[parent]
+            i = parent
+        }
+        heap[i] = x
+        return
+    }
+    if biggest_first(x, heap[0]) != .Less { return }
+    let i: u64 = 0
+    while i * 2 + 1 < heap.len() {
+        let j = i * 2 + 1
+        if j + 1 < heap.len() && biggest_first(heap[j], heap[j+1]) == .Less { j += 1 }
+        if biggest_first(x, heap[j]) != .Less { break }
+        heap[i] = heap[j]
+        i = j
+    }
+    heap[i] = x
+}
+
+// A nested map needs only INNER_LIMIT winners and the sum of the rest.
+// Even a directory with millions of entries needs just one small heap.
+priv fn nested_tiles(t: Tree, folder: u64, apparent: bool) -> Vec<Item> {
+    let n = t.nodes[folder]
+    let best: Vec<Item> = []
+    let total: u64 = 0
+    for i in n.first.to_u64()..n.end.to_u64() {
+        let size = bytes(t.nodes[i], apparent)
+        if size == 0 { continue }
+        total += size
+        keep_largest(mut best, Item { id: i, bytes: size }, INNER_LIMIT)
+    }
+    for item in best { total -= item.bytes }
+    if total > 0 { best.push(Item { id: REST, bytes: total, rank: REST }) }
+    best.sort_by(biggest_first)
+    move best
+}
+
+priv fn matches(t: Tree, i: u64, key: str) -> bool {
+    if key.is_empty() { return true }
+    let name = t.raw(i)
+    let len = name.len()
+    // Search ordinary names directly in the scan buffer. Match the displayed
+    // text when Unicode case conversion or control-character escaping matters.
+    if std.bytes.find_non_ascii(name, 0, len) < len || std.bytes.find_byte3(name, 0, len, '\n', '\r', '\t') < len {
+        return std.text.lower(display_text(name)).contains(key)
+    }
+    if key.len() > len { return false }
+    let first = key.byte(0)
+    let last = len - key.len() + 1
+    let at: u64 = 0
+    while at < last {
+        at = std.bytes.find_byte2(name, at, last, first, std.text.ascii_upper(first))
+        if at == last { break }
+        if std.bytes.eq_ignore_ascii_case(name, at, at + key.len(), key) { return true }
+        at += 1
+    }
+    false
+}
+
+pub fn largest_files(t: Tree, folder: u64, apparent: bool, key: str) -> Vec<Item> {
+    let stack: Vec<u64> = [folder]
+    let best: Vec<Item> = []
+    while stack.try_pop() is .Some(i) {
+        let dir = t.nodes[i]
+        for j in dir.first.to_u64()..dir.end.to_u64() {
+            let n = t.nodes[j]
+            if n.kind == .Directory { stack.push(j); continue }
+            if n.kind != .File || n.status == .Duplicate { continue }
+            let size = bytes(n, apparent)
+            let candidate = Item { id: j, bytes: size }
+            if best.len() == MAX_FILES && biggest_first(candidate, best[0]) != .Less { continue }
+            if matches(t, j, key) { keep_largest(mut best, candidate, MAX_FILES) }
+        }
+    }
+    best.sort_by(biggest_first)
+    for i in 0..best.len() { best[i].rank = i }
+    move best
+}
+
+priv fn expanded_rows(s: State, move rows: Vec<Item>) -> Vec<Item> {
+    let stack = move rows
+    stack.reverse()
+    let out: Vec<Item> = []
+    while stack.try_pop() is .Some(item) {
+        out.push(item)
+        if s.expanded.contains(item.id) {
+            let sub = children(s.tree, item.id, s.apparent)
+            while sub.try_pop() is .Some(child) {
+                stack.push(Item { depth: item.depth + 1, rank: item.rank, ..child })
+            }
+        }
+    }
+    move out
+}
+
+priv fn plain_contents(s: State) -> bool {
+    !s.largest && s.remainder == 0 && s.expanded.is_empty() && s.query.is_empty()
+}
+
+pub fn State.rows(s: State) -> [Item] {
+    if plain_contents(s) { s.entries.view_of() } else { s.subset.view_of() }
+}
+
+pub fn refresh_rows(mut s: State, page: u64 = 0) {
+    let key = std.text.lower(s.query)
+    if s.largest {
+        s.subset = largest_files(s.tree, s.folder, s.apparent, key)
+    } else if plain_contents(s) {
+        s.subset = []
+    } else {
+        let rows = [x for x in s.entries if x.rank >= s.remainder && matches(s.tree, x.id, key)]
+        if s.expanded.is_empty() || !key.is_empty() { s.subset = move rows }
+        else { s.subset = expanded_rows(s, move rows) }
+    }
+    let count = s.rows().len()
+    s.page = if count == 0 { 0 } else { std.num.min(page, (count - 1) / PAGE) }
+}
+
+// Rebuild derived data without resetting the user's place. Only navigation
+// to a different directory needs to clear the view controls.
+pub fn rebuild_results(mut s: State) {
+    s.entries = children(s.tree, s.folder, s.apparent)
+    s.tiles = tile_items(s.entries, OUTER_LIMIT)
+    s.detail.clear()
+    let total = bytes(s.tree.nodes[s.folder], s.apparent)
+    for tile in s.tiles {
+        if tile.id != REST && tile.bytes >= total / 40 && s.tree.nodes[tile.id].kind == .Directory {
+            s.detail.push(nested_tiles(s.tree, tile.id, s.apparent))
+        } else { s.detail.push([]) }
+    }
+    if s.remainder > 0 && (s.remainder >= s.entries.len() || s.entries[s.remainder].bytes == 0) {
+        s.remainder = 0
+    }
+    let page = s.page
+    refresh_rows(mut s, page)
+}
+
+pub fn refresh_view(mut s: State) {
+    s.selected = s.folder
+    s.query = ""
+    s.filtering = false
+    s.problems = false
+    s.largest = false
+    s.remainder = 0
+    s.page = 0
+    s.expanded.clear()
+    rebuild_results(mut s)
+}
+
+pub fn visit(mut s: State, id: u64) {
+    if id >= s.tree.nodes.len() { return }
+    s.notice = ""
+    if s.tree.nodes[id].kind != .Directory { s.selected = id; return }
+    if id != s.folder {
+        s.back.push(s.folder)
+        s.forward.clear()
+        s.folder = id
+    }
+    refresh_view(mut s)
+}
+
+// Node indices change between scans. Preserve the deepest surviving component.
+priv fn relocate(old: Tree, folder: u64, fresh: Tree, exact: bool) -> u64 {
+    if folder == 0 || old.root != fresh.root { return 0 }
+    let path: Vec<u64> = []
+    let i = folder
+    while i != 0 { path.push(i); i = old.nodes[i].parent.to_u64() }
+    let at: u64 = 0
+    while path.try_pop() is .Some(part) {
+        let n = fresh.nodes[at]
+        let before = at
+        for j in n.first.to_u64()..n.end.to_u64() {
+            if fresh.nodes[j].kind == old.nodes[part].kind && std.bytes.eq(old.raw(part), fresh.raw(j)) {
+                at = j
+                break
+            }
+        }
+        if before == at { return if exact { REST } else { at } }
+    }
+    at
+}
+
+priv fn remap_history(history_ids: Vec<u64>, old: Tree, fresh: Tree) -> Vec<u64> {
+    let mapped: Vec<u64> = []
+    for id in history_ids {
+        let new_id = relocate(old, id, fresh, true)
+        if new_id != REST { mapped.push(new_id) }
+    }
+    move mapped
+}
+
+// A refresh can reorder every node, including ones outside the changed
+// branch. Remap references before replacing the old tree. Clear filters if
+// we had to fall back to an ancestor because the active folder disappeared.
+priv fn install_refresh(mut s: State, move tree: Tree) {
+    s.back = remap_history(s.back, s.tree, tree)
+    s.forward = remap_history(s.forward, s.tree, tree)
+    let folder = relocate(s.tree, s.folder, tree, true)
+    if folder == REST {
+        s.folder = relocate(s.tree, s.folder, tree, false)
+        s.tree = move tree
+        refresh_view(mut s)
+        return
+    }
+    let expanded: Set<u64> = Set.new()
+    for id in s.expanded.items_view() {
+        let mapped = relocate(s.tree, id, tree, true)
+        if mapped != REST { let _ = expanded.insert(mapped) }
+    }
+    let selected = if s.selected == s.folder { folder } else { relocate(s.tree, s.selected, tree, true) }
+    s.selected = if selected != REST && s.tree.nodes[s.selected].ino == tree.nodes[selected].ino { selected } else { folder }
+    s.folder = folder
+    s.expanded = move expanded
+    s.tree = move tree
+    s.problems = s.problems && !s.tree.issues.is_empty()
+    rebuild_results(mut s)
+}
+
+pub fn accept_scan(mut s: State, move t: Tree) {
+    s.scanning = false
+    s.show_progress = false
+    s.pending = false
+    let branch = s.branch
+    s.branch = REST
+    if branch != REST { s.target = s.tree.root.clone() }
+    let cancelled = t.cancelled || s.cancel
+    s.cancel = false
+    if branch != REST {
+        if cancelled || t.failure != 0 || t.nodes.is_empty() || t.device != s.tree.device ||
+            t.nodes[0].ino != s.tree.nodes[branch].ino || !std.bytes.eq(t.root, s.tree.path(branch)) {
+            let reason = if cancelled { "Refresh cancelled" } else { "Refresh failed" }
+            let outcome = if s.notice.is_empty() { s.feedback.clone() } else { s.notice.clone() }
+            let prefix = if outcome.is_empty() { "" } else { "$outcome  ·  " }
+            s.notice = "$prefix$reason. Press F5 to rescan."
+            s.feedback = ""
+            return
+        }
+        let updated = replace_branch(s.tree, branch, move t)
+        install_refresh(mut s, move updated)
+        if !s.feedback.is_empty() { s.feedback.push("  ·  Folder refreshed") }
+        return
+    }
+    if cancelled { s.notice = "Scan cancelled"; return }
+    if t.failure != 0 {
+        let reason = scan_error(t.failure)
+        s.notice = if s.picker.visible || s.tree.nodes.is_empty() { reason }
+            else { "$reason  ·  ${display_text(t.root)}" }
+        return
+    }
+    s.notice = ""
+    let refresh = !s.picker.visible && !s.tree.nodes.is_empty() && s.tree.root == t.root
+    s.picker.visible = false
+    s.picker.folders.clear()
+    if refresh {
+        install_refresh(mut s, move t)
+        return
+    }
+    s.folder = 0
+    s.tree = move t
+    s.back.clear()
+    s.forward.clear()
+    refresh_view(mut s)
+}

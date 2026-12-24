@@ -1,0 +1,374 @@
+namespace blooddisk
+
+priv fn find_path(t: Tree, path: str) -> u64 {
+    for i in 0..t.nodes.len() {
+        if std.bytes.eq(t.path(i), path) { return i }
+    }
+    REST
+}
+
+test "context actions use the clicked path and require a second confirmation" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-actions")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/photos")?
+        let file = "$root/photos/-rock & roll.jpg"
+        std.sys.write_text(file, "sample")?
+        std.sys.Fs.symlink("photos", "$root/alias")?
+        let t = scan(root, std.sync.Atomic.new(false), Meter {})
+        let photos = find_path(t, "$root/photos")
+        let alias = find_path(t, "$root/alias")
+        let id = find_path(t, file)
+        let s = State { tree: move t, target: root.clone(), pending: false }
+        assert can_remove(s, id) && can_remove(s, photos)
+        assert !can_remove(s, 0) && !can_remove(s, REST)
+        assert can_remove(s, alias)
+        visit(mut s, photos)
+        assert !can_remove(s, photos) && !can_remove(s, alias)
+        popup_action(mut s, .Context { id, x: 100.0, y: 120.0 })
+        popup_action(mut s, .CopyPath)
+        assert s.clipboard == file && s.popup is .Closed
+        popup_action(mut s, .Context { id, x: 30.0, y: 12.0 })
+        popup_action(mut s, .Remove(.Trash))
+        assert s.popup is .Menu { .. } && !s.pending
+        popup_action(mut s, .AskRemove(.Trash))
+        popup_action(mut s, .EnableRemoval)
+        popup_action(mut s, .Remove(.Permanent))
+        assert s.popup is .Confirm { .. } && s.removal.is_none()
+        popup_action(mut s, .Escape)
+        assert s.popup is .Closed && !s.pending && std.sys.Fs.exists(file)?
+        popup_action(mut s, .Context { id, x: 30.0, y: 12.0 })
+        popup_action(mut s, .Remove(.Permanent))
+        assert s.popup is .Menu { .. } && s.removal.is_none()
+        popup_action(mut s, .AskRemove(.Permanent))
+        popup_action(mut s, .EnableRemoval)
+        popup_action(mut s, .Remove(.Trash))
+        assert s.popup is .Confirm { .. } && s.removal.is_none()
+        popup_action(mut s, .Dismiss)
+        assert s.popup is .Closed && s.removal.is_none() && std.sys.Fs.exists(file)?
+        let stop = std.sync.Atomic.new(false)
+        let removed = std.sync.Atomic.new<u64>(0)
+        let request = Removal { id, kind: .Permanent }
+        std.sys.Fs.rename(file, "$root/photos/old")?
+        std.sys.write_text(file, "replacement")?
+        assert !remove_item(s.tree, request, stop, removed).is_empty()
+        assert removed.load(.Relaxed) == 0 && std.sys.Fs.read_text(file)? == "replacement"
+        std.sys.Fs.rename("$root/photos", "$root/new")?
+        std.sys.Fs.symlink("new", "$root/photos")?
+        assert !remove_item(s.tree, request, stop, removed).is_empty()
+        assert removed.load(.Relaxed) == 0 && std.sys.Fs.read_text(file)? == "replacement"
+    }
+}
+
+test "raw names are never round tripped through replacement characters for actions" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = Tree { root: "/disk" }
+        t.names.push_byte(255)
+        t.nodes.push(Node { first: 1, end: 2 })
+        t.nodes.push(Node { kind: .File, length: 1 })
+        let s = State { tree: move t, target: "/disk", pending: false }
+        popup_action(mut s, .Context { id: 1, x: 1.0, y: 1.0 })
+        assert s.popup is .Closed && !s.notice.is_empty() && s.clipboard.is_empty()
+    }
+}
+
+test "file manager uses the context target and refuses a folder replaced by a file" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-reveal")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/photos")?
+        std.sys.write_text("$root/photos/50% #1.jpg", "photo")?
+        std.sys.write_text("$root/other", "other")?
+        let t = scan(root, std.sync.Atomic.new(false), Meter {})
+        let photos = find_path(t, "$root/photos")
+        let file = find_path(t, "$root/photos/50% #1.jpg")
+        let selected = find_path(t, "$root/other")
+        let s = State { tree: move t, target: root.clone(), pending: false, selected }
+        provide { std.sys.Process.Test } {
+            popup_action(mut s, .Context { id: file, x: 1.0, y: 1.0 })
+            popup_action(mut s, .Reveal)
+            assert s.popup is .Closed && s.notice.is_empty() && s.selected == selected
+            std.sys.Fs.rename("$root/photos", "$root/moved")?
+            std.sys.write_text("$root/photos", "replacement")?
+            popup_action(mut s, .Context { id: photos, x: 1.0, y: 1.0 })
+            popup_action(mut s, .Reveal)
+            assert s.popup is .Closed && s.notice.contains("changed") && s.selected == selected
+            popup_action(mut s, .Context { id: 0, x: 1.0, y: 1.0 })
+            popup_action(mut s, .AskRemove(.Permanent))
+            assert s.popup is .Menu { .. } && s.removal.is_none()
+            popup_action(mut s, .Reveal)
+            assert s.notice.is_empty() && s.popup is .Closed
+        }
+    }
+}
+
+test "confirmed permanent deletion removes only the chosen subtree and refreshes its parent" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-delete")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let path = "$root/archive"
+        let target = "$path/old"
+        std.sys.Fs.make_dir_all("$target/nested")?
+        std.sys.write_text("$target/nested/-rock & roll.jpg", "photo")?
+        std.sys.write_text("$path/keep", "keep")?
+        std.sys.Fs.symlink("../..", "$target/back")?
+        let stop = std.sync.Atomic.new(false)
+        let removed = std.sync.Atomic.new<u64>(0)
+        let t = scan(root, stop, Meter {})
+        let id = find_path(t, target)
+        let keep = find_path(t, "$path/keep")
+        let branch = find_path(t, path)
+        let s = State { tree: move t, target: root.clone(), pending: false, selected: keep }
+        popup_action(mut s, .Context { id, x: 100.0, y: 15.0 })
+        popup_action(mut s, .AskRemove(.Permanent))
+        popup_action(mut s, .Remove(.Permanent))
+        assert s.popup is .Confirm { ready: false, .. } && s.removal.is_none() && std.sys.Fs.exists(target)?
+        popup_action(mut s, .EnableRemoval)
+        popup_action(mut s, .Remove(.Permanent))
+        assert s.popup is .Closed && s.removal is .Some(Removal { kind: .Permanent, .. })
+        let request = s.removal ?? Removal { id: REST, kind: .Permanent }
+        assert request.id == id
+        let error = remove_item(s.tree, request, stop, removed)
+        assert error.is_empty() && removed.load(.Relaxed) == 4
+        finish_removal(mut s, request, move error, removed.load(.Relaxed))
+        assert s.pending && s.branch == branch && s.target == path && s.removal.is_none()
+        assert !std.sys.Fs.exists(target)? && std.sys.Fs.read_text("$path/keep")? == "keep"
+        accept_scan(mut s, scan(path, stop, Meter {}))
+        assert s.feedback.contains("Deleted permanently") && !s.feedback.contains("Trash")
+        assert s.tree.nodes[0].files == 1 && s.tree.nodes[0].dirs == 1 && s.tree.nodes[0].links == 0
+        assert s.selected == find_path(s.tree, "$path/keep") && find_path(s.tree, target) == REST
+    }
+}
+
+test "deletion unlinks a symlink and a hard link without removing the other names" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-delete-links")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.write_text("$root/original", "keep")?
+        std.sys.Fs.symlink("original", "$root/link")?
+        let dir = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.link_at_bytes("original", dir, "hard", 0)?
+        let stop = std.sync.Atomic.new(false)
+        let removed = std.sync.Atomic.new<u64>(0)
+        let t = scan(root, stop, Meter {})
+        for name in ["link", "hard"] {
+            let path = "$root/$name"
+            let request = Removal { id: find_path(t, path), kind: .Permanent }
+            assert remove_item(t, request, stop, removed).is_empty()
+            assert !std.sys.Fs.exists(path)? && std.sys.Fs.read_text("$root/original")? == "keep"
+        }
+        assert removed.load(.Relaxed) == 2
+    }
+}
+
+test "unscanned files survive partial deletion and its warning survives the refresh" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-delete-new")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/folder")?
+        std.sys.write_text("$root/folder/old", "old")?
+        let stop = std.sync.Atomic.new(false)
+        let removed = std.sync.Atomic.new<u64>(0)
+        let t = scan(root, stop, Meter {})
+        let id = find_path(t, "$root/folder")
+        let request = Removal { id, kind: .Permanent }
+        assert !remove_item(t, request, std.sync.Atomic.new(true), removed).is_empty()
+        assert removed.load(.Relaxed) == 0 && std.sys.Fs.exists("$root/folder/old")?
+        std.sys.write_text("$root/folder/new", "new")?
+        let error = remove_item(t, request, stop, removed)
+        assert !error.is_empty() && removed.load(.Relaxed) == 1
+        assert std.sys.Fs.read_text("$root/folder/new")? == "new"
+        let s = State { tree: move t, target: root.clone(), pending: false }
+        finish_removal(mut s, request, move error, removed.load(.Relaxed))
+        assert s.pending && s.branch == 0
+        accept_scan(mut s, scan(root, stop, Meter {}))
+        assert s.feedback.is_empty() && s.notice.contains("1 deleted")
+        assert find_path(s.tree, "$root/folder/new") != REST && find_path(s.tree, "$root/folder/old") == REST
+    }
+}
+
+test "incomplete branches and skipped descendants block permanent deletion" {
+    let t = Tree { root: "/disk", skipped: 1 }
+    t.nodes.push(Node { first: 1, end: 4 })
+    t.nodes.push(Node { status: .Incomplete })
+    t.nodes.push(Node { first: 4, end: 5 })
+    t.nodes.push(Node {})
+    t.nodes.push(Node { parent: 2 })
+    t.issues.push(Issue { directory: 4, errors: 0, skipped: 1, code: 0 })
+    assert !complete_for_delete(t, 1) && !complete_for_delete(t, 2)
+    assert complete_for_delete(t, 3)
+    provide { std.sys.Fs.Empty, std.sys.Process.Test } {
+        let s = State { tree: move t, target: "/disk", pending: false }
+        popup_action(mut s, .Context { id: 2, x: 1.0, y: 1.0 })
+        popup_action(mut s, .AskRemove(.Permanent))
+        assert s.popup is .Closed && s.notice == INCOMPLETE_DELETE && s.removal.is_none()
+    }
+}
+
+test "a local rescan replaces only the changed subtree and keeps navigation" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-rescan")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let path = "$root/media/photos"
+        std.sys.Fs.make_dir_all("$path/album")?
+        std.sys.Fs.make_dir_all("$root/other")?
+        std.sys.write_text("$root/other/keep", "abc")?
+        std.sys.write_text("$path/album/remove", "hello")?
+        std.sys.write_text("$path/sea", "sea")?
+        let stop = std.sync.Atomic.new(false)
+        let t = scan(root, stop, Meter {})
+        let media = find_path(t, "$root/media")
+        let photos = find_path(t, path)
+        let album = find_path(t, "$path/album")
+        let s = State { tree: move t, target: path.clone(), branch: photos }
+        visit(mut s, media)
+        assert s.expanded.insert(photos)
+        s.forward.push(album)
+        s.largest = true
+        s.filtering = true
+        s.query = "sea"
+        std.sys.Fs.remove_tree("$path/album")?
+        std.sys.write_text("$root/other/new", "changed outside the scan")?
+        std.sys.Fs.make_dir_all("$path/trip/2026")?
+        std.sys.write_text("$path/trip/2026/sea", "beach")?
+        accept_scan(mut s, scan(path, stop, Meter {}))
+        assert s.branch == REST && s.tree.root == root && s.target == root
+        assert s.tree.nodes[0].files == 3 && s.tree.nodes[0].dirs == 5 && s.tree.nodes[0].apparent == 11
+        assert s.tree.nodes.len() == 9
+        assert find_path(s.tree, "$root/other/new") == REST
+        assert find_path(s.tree, "$path/album") == REST
+        assert find_path(s.tree, "$path/trip/2026/sea") != REST
+        assert s.largest && s.filtering && s.query == "sea" && s.rows().len() == 2
+        assert s.folder == find_path(s.tree, "$root/media")
+        assert s.expanded.contains(find_path(s.tree, path))
+        assert s.back.len() == 1 && s.back[0] == 0 && s.forward.is_empty()
+        std.sys.Fs.remove("$root/other/new")?
+        let full = scan(root, stop, Meter {})
+        assert full.nodes[0].disk == s.tree.nodes[0].disk
+        for i in 0..full.nodes.len() {
+            let at = find_path(s.tree, full.path(i).to_str()?)
+            assert at != REST && full.nodes[i].disk == s.tree.nodes[at].disk
+            assert full.nodes[i].apparent == s.tree.nodes[at].apparent
+            let n = s.tree.nodes[at]
+            for j in n.first.to_u64()..n.end.to_u64() { assert s.tree.nodes[j].parent.to_u64() == at }
+        }
+    }
+}
+
+test "after a local refresh hard links still own exactly one copy across branches" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-refresh-links")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/a")?
+        std.sys.Fs.make_dir_all("$root/b")?
+        std.sys.write_text("$root/a/shared", "hard link")?
+        let fd = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move fd)
+        fd.link_at_bytes("a/shared", fd, "b/alias", 0)?
+        let stop = std.sync.Atomic.new(false)
+        let t = scan(root, stop, Meter {})
+        let owner = largest_files(t, 0, true, "")[0].id
+        let dir = t.nodes[owner].parent.to_u64()
+        let path = t.path(dir).to_str()?
+        let fresh = replace_branch(t, dir, scan(path, stop, Meter {}))
+        assert fresh.duplicates == 1 && fresh.nodes[0].apparent == 9
+        std.sys.Fs.remove(t.path(owner).to_str()?)?
+        let after = replace_branch(t, dir, scan(path, stop, Meter {}))
+        assert after.duplicates == 0 && after.nodes[0].files == 1 && after.nodes[0].apparent == 9
+        assert largest_files(after, 0, true, "").len() == 1
+    }
+}
+
+test "a stale or cancelled refresh retains the last complete snapshot" {
+    let tree = Tree { root: "/root", device: 12 }
+    tree.nodes.push(Node { first: 1, end: 2 })
+    tree.nodes.push(Node { ino: 8 })
+    let s = State { tree: move tree, target: "/root", branch: 1 }
+    let fresh = Tree { root: "/root", device: 12 }
+    fresh.nodes.push(Node { ino: 17 })
+    accept_scan(mut s, move fresh)
+    assert !s.notice.is_empty() && s.tree.nodes.len() == 2 && s.branch == REST
+    s.branch = 1
+    accept_scan(mut s, Tree { root: "/root", cancelled: true })
+    assert s.notice.contains("cancelled") && s.tree.nodes.len() == 2
+}
+
+test "a new hard link to a cached file does not inflate partial scan totals" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-new-link")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/photos")?
+        std.sys.write_text("$root/original", "shared")?
+        let stop = std.sync.Atomic.new(false)
+        let t = scan(root, stop, Meter {})
+        let fd = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move fd)
+        fd.link_at_bytes("original", fd, "photos/alias", 0)?
+        let id = find_path(t, "$root/photos")
+        let updated = replace_branch(t, id, scan("$root/photos", stop, Meter {}))
+        assert updated.duplicates == 1 && updated.nodes[0].apparent == 6
+        assert updated.nodes[0].files == 2 && updated.nodes[0].items() == 3
+    }
+}
+
+test "a former hard link uses its new size when its last sibling is removed" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-last-link")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let folder = "$root/dir"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/original", "old")?
+        let fd = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move fd)
+        fd.link_at_bytes("dir/original", fd, "dir/alias", 0)?
+        let stop = std.sync.Atomic.new(false)
+        let before = scan(root, stop, Meter {})
+        assert before.duplicates == 1
+        std.sys.Fs.remove("$folder/alias")?
+        std.sys.write_text("$folder/original", "changed content")?
+        let after = replace_branch(before, find_path(before, folder), scan(folder, stop, Meter {}))
+        assert after.duplicates == 0 && after.nodes[0].apparent == 15
+        assert after.nodes[0].disk == scan(root, stop, Meter {}).nodes[0].disk
+    }
+}
+
+test "full refresh keeps a surviving selection and falls back when a folder disappears" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-refresh-view")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/photos/trip")?
+        let file = "$root/photos/trip/sea.jpg"
+        std.sys.write_text(file, "sea")?
+        let stop = std.sync.Atomic.new(false)
+        let s = State { tree: scan(root, stop, Meter {}), target: root.clone() }
+        let photos = find_path(s.tree, "$root/photos")
+        let sea = find_path(s.tree, file)
+        visit(mut s, photos)
+        s.largest = true
+        s.filtering = true
+        s.query = "Sea"
+        refresh_rows(mut s)
+        visit(mut s, sea)
+        std.sys.Fs.make_dir_all("$root/music")?
+        accept_scan(mut s, scan(root, stop, Meter {}))
+        assert s.largest && s.filtering && s.query == "Sea"
+        assert s.rows().len() == 1 && s.rows()[0].id == s.selected
+        assert current_path(s, s.selected) == file
+        assert s.back.len() == 1 && s.back[0] == 0
+        std.sys.Fs.remove_tree("$root/photos")?
+        accept_scan(mut s, scan(root, stop, Meter {}))
+        assert s.folder == 0 && s.selected == 0 && !s.filtering && !s.largest
+        assert s.query.is_empty() && s.rows().len() == 1
+    }
+}

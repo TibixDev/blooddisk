@@ -1,0 +1,34 @@
+--- a/linux/wayland_linux.c
++++ b/linux/wayland_linux.c
+@@ -574,6 +574,13 @@
+     if (button == 0x110u) {
+         s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+         push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
++    } else if (button == 0x111u) { // BTN_RIGHT, ui.engine.BUTTON_SHIFT
++        push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP,
++                   xkb_mods(s->xkb_st) | (1u << 16), s->ptr_x, s->ptr_y);
++    } else if (state == WL_POINTER_BUTTON_STATE_PRESSED && button >= 0x113u && button <= 0x116u) {
++        // BTN_SIDE / BTN_BACK and BTN_EXTRA / BTN_FORWARD use the app's Alt+arrow bindings.
++        const bool back = button == 0x113u || button == 0x116u;
++        ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .mods = MOD_ALT, .a = back ? 0xF702 : 0xF703, .t_ns = mono_ns() });
+     }
+ }
+ // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
+--- a/linux/x11_linux.c
++++ b/linux/x11_linux.c
+@@ -1218,9 +1218,13 @@
+         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
+             if (!s->ignores_mouse) {
+                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
+-                if (bp->detail == 1) {
+-                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state),
++                if (bp->detail == 1 || bp->detail == 3) {
++                    const uint32_t button = bp->detail == 3 ? (1u << 16) : 0u; // ui.engine.BUTTON_SHIFT
++                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | button,
+                                bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
++                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 8 || bp->detail == 9)) {
++                    ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .mods = MOD_ALT,
++                                                 .a = bp->detail == 8 ? 0xF702 : 0xF703, .t_ns = mono_ns() });
+                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+                     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = x11_pointer_mods(s, bp->state),
+                                                  .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });

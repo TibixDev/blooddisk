@@ -1,0 +1,60 @@
+--- a/app/runner.blood
++++ b/app/runner.blood
+@@ -697,6 +697,15 @@
+     }
+ }
+ 
++/// Reads focus from the event stream without querying the display.
++@budget(max_heap_allocs: 0)
++pub fn Runner.is_focused<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> bool {
++    match find_live(r, id) {
++        .Some(ix) => r.live[ix].focused
++        .None => false
++    }
++}
++
+ pub fn Runner.window<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> Option<ui.WindowInfo> needs { ui.WindowHost } {
+     match find_live(r, id) {
+         .Some(ix) => .Some(slot_window_info(r, ix))
+--- a/linux/shell_linux.c
++++ b/linux/shell_linux.c
+@@ -521,6 +521,12 @@
+     s->w_pt = w;
+     s->h_pt = h;
+     resize_gpu_for_shell(s);
++    // Acknowledge every configure, but only lay out the latest size.
++    // frame_done turns frame_skipped into a repaint using w_pt and h_pt.
++    if (s->kind == UI_SURFACE_WAYLAND && s->frame_cb) {
++        s->frame_skipped = true;
++        return;
++    }
+     push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(w * 16u), .b = (int32_t)(h * 16u), .t_ns = mono_ns() });
+ }
+ 
+--- a/linux/wayland_linux.c
++++ b/linux/wayland_linux.c
+@@ -1166,6 +1166,9 @@
+     int spins = 0;
+     while (wl_display_prepare_read(s->wl_dpy) != 0) {
+         if (wl_display_dispatch_pending(s->wl_dpy) < 0) return false;
++        // Presentation may have queued the frame callback or a configure.
++        // We just dispatched it. Don't sleep waiting for a second event.
++        timeout = 0;
+         if (++spins > 32) return true;
+     }
+     short wl_events = POLLIN;
+--- a/linux/wgpu_linux.c
++++ b/linux/wgpu_linux.c
+@@ -881,8 +881,10 @@
+         g->scale = next_sc;
+         ui_text_set_scale(g->text, next_sc);
+     }
+-    g->surface_ok = false;
+-    configure_targets(g);
++    // Keep the current swapchain until a frame actually needs a new size.
++    // ui_gpu_render_scene checks its extent and validity before acquiring.
++    // Headless callers can read the target dimensions without a render.
++    if (g->headless) configure_targets(g);
+ }
+ 
+ void ui_gpu_retire_swapchain(UiGpu *g) {
