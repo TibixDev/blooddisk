@@ -44,6 +44,7 @@ pub struct WinMftRow {
 }
 
 pub shareable extern service Win32 {
+    @target(os: "windows") fn rotational(path: [u8]) -> i32 = "bd_win_rotational"
     @target(os: "windows") fn mft_mode(root: [u8]) -> i32 = "bd_win_mft_mode"
     @target(os: "windows") fn elevate(letter: u8, icon: i32) -> i32 = "bd_win_elevate"
     @target(os: "windows") fn mft_open(root: [u8], serial: u64, id: u64, mut info: WinMftInfo) -> i32 = "bd_win_mft_open"

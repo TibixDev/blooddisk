@@ -203,7 +203,38 @@ priv const ENTRY_ROOM: u64 = 280
 priv const FIRST_READ: u64 = 4096
 priv const BULK_READ: u64 = 65536
 
-priv fn read_entries(dir: std.os.DirFd, dev: u64, mut out: Listing, stop: std.sync.Atomic<bool>, meter: Meter)
+// Inode numbers are a locality hint on ext4 and XFS, not a physical
+// address. Sort indices only. Restore the original order before merging
+// so the same name always owns a hard link's bytes on both paths.
+priv fn seek_order(count: u64, key: u64 -> u64) -> Vec<u64> {
+    let order: Vec<u64> = Vec.with_capacity(count)
+    for i in 0..count { order.push(i) }
+    order.sort_by(|a, b| key(a).cmp(key(b)).then(a.cmp(b)))
+    move order
+}
+
+priv fn restore_order<T>(mut order: Vec<u64>, mut values: Vec<T>) {
+    for i in 0..order.len() {
+        while order[i] != i {
+            let j = order[i]
+            values.swap(i, j)
+            order.swap(i, j)
+        }
+    }
+}
+
+priv fn disk_lookups(fd: std.os.BorrowedDirFd, buf: std.bytes.Bytes, raw: Vec<std.os.RawDirent>,
+                     dev: u64, stop: std.sync.Atomic<bool>) -> Vec<Lookup> needs { std.os.Libc, std.tasks.Tasks } {
+    let order = seek_order(raw.len(), |i| raw[i].ino)
+    let stats = std.tasks.for_n_bounded<Lookup>(raw.len(), 2, |i| -> Lookup {
+        if stop.load(.Relaxed) { return .Failed }
+        metadata(fd, buf, raw[order[i]], dev)
+    })
+    restore_order(mut order, mut stats)
+    move stats
+}
+
+priv fn read_entries(dir: std.os.DirFd, dev: u64, mut out: Listing, stop: std.sync.Atomic<bool>, meter: Meter, hdd: bool)
     needs { std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
     let buf = std.bytes.Bytes.new()
     let spare = std.bytes.Bytes.new()
@@ -216,15 +247,18 @@ priv fn read_entries(dir: std.os.DirFd, dev: u64, mut out: Listing, stop: std.sy
     while more {
         if stop.load(.Relaxed) { return }
         let before = out.entries.len()
-        let prefetch = cursor.chunk_bytes() + ENTRY_ROOM >= BULK_READ
+        let prefetch = !hdd && cursor.chunk_bytes() + ENTRY_ROOM >= BULK_READ
         let read_error: i32 = 0
         if cursor.chunk_bytes() + ENTRY_ROOM >= FIRST_READ {
             raw.clear()
             raw.reserve(cursor.chunk_bytes() / 32)
             while cursor.next_in_chunk(buf)? is .Some(e) { raw.push(e) }
-            chunk = BULK_READ
+            chunk = if hdd { 4 * BULK_READ } else { BULK_READ }
             let stats: Vec<Lookup> = []
-            if prefetch {
+            if hdd {
+                stats = disk_lookups(fd, buf, raw, dev, stop)
+                if stop.load(.Relaxed) { return }
+            } else if prefetch {
                 // A full 64 KiB block usually means more entries. Only the
                 // reader moves the directory cursor. Workers use statx on
                 // the names in the previous buffer until the join.
@@ -254,10 +288,10 @@ priv fn read_entries(dir: std.os.DirFd, dev: u64, mut out: Listing, stop: std.sy
     }
 }
 
-priv fn list_directory(fd: std.os.DirFd, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter) -> Listing
+priv fn list_directory(fd: std.os.DirFd, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter, hdd: bool) -> Listing
     needs { std.os.Libc, std.tasks.Tasks } {
     let out = Listing {}
-    read_entries(fd, dev, mut out, stop, meter) catch {
+    read_entries(fd, dev, mut out, stop, meter, hdd) catch {
         std.os.Errno { code } => { out.errors += 1; out.failure = code }
     }
     move out
@@ -313,7 +347,7 @@ priv fn windows_job(root: str, job: Job, dev: u64, stop: std.sync.Atomic<bool>, 
     windows_listing(dir.handle, stop, meter)
 }
 
-priv fn read_job(job: Job, source: ScanRoot, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter) -> Listing
+priv fn read_job(job: Job, source: ScanRoot, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter, hdd: bool) -> Listing
     needs { std.os.Libc, std.tasks.Tasks, Win32 } {
     if stop.load(.Relaxed) { return Listing {} }
     defer { let _ = meter.finished.fetch_add(1, .Relaxed) }
@@ -332,7 +366,7 @@ priv fn read_job(job: Job, source: ScanRoot, dev: u64, stop: std.sync.Atomic<boo
         std.os.Errno { code } => return Listing { errors: 1, failure: code }
     }
     if actual.dev() != dev || actual.ino != job.ino { return Listing { errors: 1, failure: std.os.ENOENT } }
-    list_directory(fd, dev, stop, meter)
+    list_directory(fd, dev, stop, meter, hdd)
 }
 
 priv struct Pending {
@@ -428,10 +462,22 @@ priv fn take_jobs(mut todo: Pending) -> Vec<Job> {
     move jobs
 }
 
-priv fn read_batch(jobs: Vec<Job>, base: ScanRoot, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter)
+priv fn read_batch(jobs: Vec<Job>, base: ScanRoot, dev: u64, stop: std.sync.Atomic<bool>, meter: Meter, hdd: bool)
     -> Vec<Listing> needs { std.os.Libc, std.tasks.Tasks, Win32 } {
+    if hdd {
+        // Strip the sequence number from NTFS references for scheduling only.
+        // Two readers keep requests queued without spreading across the disk.
+        let order = seek_order(jobs.len(), |i| {
+            if std.os.windows() { jobs[i].ino & 0x0000ffffffffffff } else { jobs[i].ino }
+        })
+        let results = std.tasks.for_n_bounded<Listing>(jobs.len(), 2, |i| -> Listing {
+            read_job(jobs[order[i]], base, dev, stop, meter, true)
+        })
+        restore_order(mut order, mut results)
+        return move results
+    }
     std.tasks.par_map_dynamic<Job, Listing>(jobs, 4, |job: Job| -> Listing {
-        read_job(job, base, dev, stop, meter)
+        read_job(job, base, dev, stop, meter, false)
     })
 }
 
@@ -449,20 +495,58 @@ priv fn merge_batch(mut t: Tree, mut todo: Pending, jobs: Vec<Job>, results: Vec
     }
 }
 
-priv fn walk(mut t: Tree, mut todo: Pending, base: ScanRoot, stop: std.sync.Atomic<bool>, meter: Meter)
-    needs { std.os.Libc, std.tasks.Tasks, Win32 } {
+// A rescan may be entirely memory-resident. Sample only between batches
+// on Linux HDDs, never in the per-file loop. Resume seek ordering as soon
+// as a sample shows actual reads again.
+@derive(Copy)
+priv struct ReadPolicy {
+    priv nearby: bool
+    priv prior: Option<u64> = .None
+    priv count: u64 = 0
+}
+
+priv fn ReadPolicy.observe(mut p: ReadPolicy, reads: Option<u64>) {
+    p.nearby = reads.is_none() || p.prior != reads
+    p.prior = reads
+    p.count = 0
+}
+
+priv fn ReadPolicy.completed(mut p: ReadPolicy, count: u64) needs { std.sys.Fs } {
+    if p.prior.is_none() { return }
+    p.count += count
+    if p.count >= 64 { p.observe(storage_reads()) }
+}
+
+test "rotational scans use all workers on cache hits and resume seek ordering on disk reads" {
+    let policy = ReadPolicy { nearby: true, prior: .Some(0) }
+    policy.observe(.Some(4096))
+    assert policy.nearby
+    policy.observe(.Some(4096))
+    assert !policy.nearby
+    policy.observe(.Some(8192))
+    assert policy.nearby
+    policy.observe(.None)
+    assert policy.nearby
+}
+
+priv fn walk(mut t: Tree, mut todo: Pending, base: ScanRoot, stop: std.sync.Atomic<bool>, meter: Meter, hdd: bool)
+    needs { std.os.Libc, std.tasks.Tasks, std.sys.Fs, Win32 } {
     let dev = t.device
+    let policy = ReadPolicy { nearby: hdd }
+    if hdd && std.os.target() is .Linux { policy.prior = storage_reads() }
     while !todo.jobs.is_empty() && !stop.load(.Relaxed) {
         let jobs = take_jobs(mut todo)
-        let results = read_batch(jobs, base, dev, stop, meter)
+        let results = read_batch(jobs, base, dev, stop, meter, policy.nearby)
+        policy.completed(jobs.len())
         while !todo.jobs.is_empty() && !stop.load(.Relaxed) {
             let next_jobs = take_jobs(mut todo)
             scope {
-                let next = fork { read_batch(next_jobs, base, dev, stop, meter) }
+                let next = fork { read_batch(next_jobs, base, dev, stop, meter, policy.nearby) }
                 merge_batch(mut t, mut todo, jobs, results, stop, meter)
                 results = next.join_ok()
             }
             jobs = move next_jobs
+            policy.completed(jobs.len())
         }
         // This merge may discover more directories, even if the queue was empty.
         merge_batch(mut t, mut todo, jobs, results, stop, meter)
@@ -484,7 +568,12 @@ priv fn seed(mut t: Tree, move listing: Listing, stop: std.sync.Atomic<bool>, me
 }
 
 pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
-    needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, Win32 } {
+    needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, Win32 } {
+    scan_tree(path, stop, meter, .None)
+}
+
+priv fn scan_tree(path: str, stop: std.sync.Atomic<bool>, meter: Meter, media: Option<bool>) -> Tree
+    needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, Win32 } {
     let timer = std.time.Timer.start()
     let t = Tree { root: path.clone() }
     if std.os.target() is .Windows {
@@ -498,7 +587,8 @@ pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
             t.device = dir.volume
             t.append(Node { ino: dir.id })
             let todo = seed(mut t, windows_listing(dir.handle, stop, meter), stop, meter)
-            walk(mut t, mut todo, .Windows(path.clone()), stop, meter)
+            let hdd = media ?? (Win32.rotational(path) != 0)
+            walk(mut t, mut todo, .Windows(path.clone()), stop, meter, hdd)
         }
     } else {
         let rootfd = std.os.DirFd.open_dir_nofollow(path) catch {
@@ -514,9 +604,10 @@ pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
         t.append(Node { disk: st.blocks * 512, ino: st.ino })
         meter.allocated.store(st.blocks * 512, .Relaxed)
         if !stop.load(.Relaxed) {
-            let listing = list_directory(rootfd, t.device, stop, meter)
+            let hdd = media ?? linux_rotational(st)
+            let listing = list_directory(rootfd, t.device, stop, meter, hdd)
             let todo = seed(mut t, move listing, stop, meter)
-            walk(mut t, mut todo, .Linux(base), stop, meter)
+            walk(mut t, mut todo, .Linux(base), stop, meter, hdd)
         }
     }
     t.cancelled = stop.load(.Relaxed)
@@ -526,4 +617,48 @@ pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
     }
     t.elapsed = timer.elapsed_ns()
     move t
+}
+
+test "MFT and Linux directory scheduling restore every input slot" {
+    let ids: Vec<u64> = [31, 8, 63, 12, 31, 21, 40]
+    let order = seek_order(ids.len(), |i| ids[i])
+    let actual: Vec<u64> = []
+    for i in order { actual.push(ids[i]) }
+    assert actual == [8, 12, 21, 31, 31, 40, 63]
+    restore_order(mut order, mut actual)
+    assert actual == ids
+}
+
+@target(os: "linux")
+test "rotational scans preserve names, positions, hard link ownership and totals" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
+        let temp = std.r#test.TempDir.with_prefix("blooddisk-rotational")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let dir = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("$root/dense")?
+        for i in 0..24u64 {
+            std.sys.Fs.make_dir_all("$root/dir$i/child")?
+            std.sys.write_text("$root/dir$i/data", "payload-$i")?
+            dir.link_at_bytes("dir$i/data", dir, "dense/link$i", 0)?
+        }
+        for i in 0..260u64 { std.sys.write_text("$root/dense/file$i", "data")? }
+        std.sys.Fs.symlink("..", "$root/dense/back")?
+        let stop = std.sync.Atomic.new(false)
+        let meter = Meter {}
+        let a = scan_tree(root, stop, Meter {}, .Some(false))
+        let b = scan_tree(root, stop, meter, .Some(true))
+        assert a.errors == 0 && b.errors == 0 && b.skipped == 0
+        assert a.duplicates == 24 && b.duplicates == 24
+        assert b.folder(0).links == 1 && a.nodes.len() == b.nodes.len()
+        assert meter.allocated.load(.Relaxed) == a.nodes[0].disk
+        assert meter.items.load(.Relaxed) + 1 == b.nodes.len()
+        for i in 0..a.nodes.len() {
+            let x = a.nodes[i]
+            let y = b.nodes[i]
+            assert x.ino == y.ino && x.parent == y.parent && x.status == y.status
+            assert x.disk == y.disk && x.apparent == y.apparent && std.bytes.eq(a.raw(i), b.raw(i))
+        }
+    }
 }

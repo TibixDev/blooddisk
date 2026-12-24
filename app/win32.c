@@ -7,6 +7,7 @@
 #define COBJMACROS
 #endif
 #include <windows.h>
+#include <winioctl.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <stdint.h>
@@ -58,6 +59,34 @@ static wchar_t *wide_path(const char *root, size_t len, const char *relative,
 invalid:
     free(path);
     return NULL;
+}
+
+// Query the volume that contains the selected folder, including mounted
+// volumes. No raw read rights are required for a storage property query.
+int32_t bd_win_rotational(const char *root, size_t len) {
+    wchar_t *path = wide_path(root, len, NULL, 0, FALSE);
+    if (!path) return 0;
+    wchar_t mount[32768], volume[64];
+    BOOL found = GetVolumePathNameW(path, mount, ARRAYSIZE(mount));
+    free(path);
+    if (!found) return 0;
+    UINT type = GetDriveTypeW(mount);
+    if ((type != DRIVE_FIXED && type != DRIVE_REMOVABLE) ||
+        !GetVolumeNameForVolumeMountPointW(mount, volume, ARRAYSIZE(volume))) return 0;
+    size_t n = wcslen(volume);
+    if (!n || volume[n-1] != L'\\') return 0;
+    volume[n-1] = 0;
+    HANDLE disk = CreateFileW(volume, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, 0, NULL);
+    if (disk == INVALID_HANDLE_VALUE) return 0;
+    STORAGE_PROPERTY_QUERY query = { .PropertyId = StorageDeviceSeekPenaltyProperty,
+                                     .QueryType = PropertyStandardQuery };
+    DEVICE_SEEK_PENALTY_DESCRIPTOR info = {0};
+    DWORD got;
+    BOOL ok = DeviceIoControl(disk, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
+                              &info, sizeof(info), &got, NULL);
+    CloseHandle(disk);
+    return ok && got >= sizeof(info) && info.Size >= sizeof(info) && info.IncursSeekPenalty;
 }
 
 static uint64_t file_id(const BY_HANDLE_FILE_INFORMATION *info) {

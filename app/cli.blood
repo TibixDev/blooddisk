@@ -48,7 +48,7 @@ pub fn parse_args(args: Vec<str>) -> Command {
     .Open { path: move path, mark, render }
 }
 
-pub fn summary(path: str) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, Win32 } {
+pub fn summary(path: str) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Win32 } {
     let stop = std.sync.Atomic.new(false)
     let meter = Meter {}
     let t = scan(path, stop, meter)

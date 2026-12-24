@@ -1,5 +1,65 @@
 namespace blooddisk
 
+// A partition has no queue of its own. Follow the kernel's device link
+// before going up one level to the disk. Unknown devices keep the SSD path.
+priv fn rotational_queue(device: str) -> bool needs { std.sys.Fs } {
+    let flag = std.sys.Fs.read_text("$device/queue/rotational") ?? (std.sys.Fs.read_text("$device/../queue/rotational") ?? "")
+    flag.trim() == "1"
+}
+
+// read_bytes counts actual storage I/O, unlike rchar which includes
+// cache hits. A restricted /proc must not disable locality on an HDD.
+pub fn storage_reads() -> Option<u64> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/io") ?? ""
+    for line in std.text.lines(text) {
+        if line.starts_with("read_bytes:") {
+            let count = std.num.parse_u64(line[11..].trim()) catch {
+                std.Malformed {} | std.Overflow {} => return .None
+            }
+            return .Some(count)
+        }
+    }
+    .None
+}
+
+pub fn linux_rotational(st: std.os.StatxBuf) -> bool needs { std.sys.Fs } {
+    let number = "${st.dev_major}:${st.dev_minor}"
+    if st.dev_major != 0 { return rotational_queue("/sys/dev/block/$number") }
+    // Btrfs subvolumes have anonymous device numbers. Use the mount's
+    // backing block device instead of guessing from the scan path.
+    let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") ?? ""
+    for line in std.text.lines(mounts) {
+        if !line.contains(" - btrfs /dev/") { continue }
+        let fields = std.text.split_whitespace(line)
+        if fields.len() < 10 || fields[2] != number { continue }
+        let device = fields[fields.len()-2]
+        if !device.starts_with("/dev/") { continue }
+        let name = device[5..]
+        if !name.contains("/") && name != "." && name != ".." {
+            return rotational_queue("/sys/class/block/$name")
+        }
+    }
+    false
+}
+
+@target(os: "linux")
+test "rotational detection recognizes partitions and leaves unknown queues alone" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-queue")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/disk/queue")?
+        std.sys.Fs.make_dir_all("$root/disk/part")?
+        std.sys.Fs.symlink("disk/part", "$root/8:1")?
+        assert !rotational_queue("$root/8:1")
+        for flag in ["1", "0", "unknown"] {
+            std.sys.write_text("$root/disk/queue/rotational", "$flag\n")?
+            assert rotational_queue("$root/disk") == (flag == "1")
+            assert rotational_queue("$root/8:1") == (flag == "1")
+        }
+    }
+}
+
 // Linux x86-64 statvfs. The ABI has 14 64-bit words including its reserved tail.
 @repr(C)
 priv struct FileSystemStat {
