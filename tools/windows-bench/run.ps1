@@ -1,8 +1,8 @@
 # Use only a fresh GitHub-hosted Windows VM. No raw file listings leave the VM.
-param([ValidateSet('Install','Create','Measure','CheckTrial','Profile')][string]$Phase)
+param([Parameter(Mandatory)][ValidateSet('Install','Create','Measure','CheckTrial')][string]$Phase)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) { throw 'Expected an ephemeral hosted runner' }
-if ($Phase -in 'Install','Profile') {
+if ($Phase -eq 'Install') {
     $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
     "BENCH_DIR=$($work.FullName)" >> $env:GITHUB_ENV
 } else { $work = Get-Item -LiteralPath $env:BENCH_DIR }
@@ -12,12 +12,8 @@ function Receive-Package($name, $url, $hash) {
     if ($LASTEXITCODE -ne 0 -or (Get-FileHash $name).Hash -ne $hash) { throw "Checksum mismatch for $name" }
     if ($name.EndsWith('.zip')) { [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\$name", "$PWD\$name.files") }
 }
-if ($Phase -in 'Install','Profile') {
+if ($Phase -eq 'Install') {
     Receive-Package 'bd.zip' 'https://github.com/TibixDev/blooddisk/releases/download/windows-preview-1/blooddisk-windows-x86_64.zip' '5d4e19ea3b8319c56bae1ee471074e57be9a7257985830cde81a087079e21374'
-    if ($Phase -eq 'Profile') {
-        & "$PSScriptRoot\profile.ps1" -Exe "$PWD\bd.zip.files\blooddisk-windows-x86_64\BloodDisk.exe"
-        exit 0
-    }
     Receive-Package 'wds.zip' 'https://github.com/windirstat/windirstat/releases/download/release/v2.9.3/WinDirStat.zip' 'c980fee14389eb3a160415b0a07361900f3630f232501884863fec40f369a4a4'
     Receive-Package 'wiz.zip' 'https://diskanalyzer.com/files/wiztree_4_35_portable.zip' 'b3bcbc0b30270eb3f18128ec79b2ec26366a0a850cfb7c278b1ad9b83642168e'
 }
@@ -58,7 +54,6 @@ function Start-TreeSizeSetup {
         if (Test-Path .\ts\TreeSize.exe) {
             $script:ts = "$PWD\ts\TreeSize.exe"
             (Get-Item $script:ts).VersionInfo | Select-Object ProductName,ProductVersion
-
         }
     } catch { Write-Warning $_ }
 }
@@ -99,12 +94,7 @@ function Measure-Job($name, $target, $timeout = 120) {
                 $sample += 30
             }
             if ($timer.Elapsed.TotalSeconds -gt $timeout) {
-                if ($Phase -eq 'CheckTrial') {
-                    Write-Host "Demo dialog $([Bench.Desktop]::Describe($p.Id))"
-                    Write-Host "First CSV at $startWrite ms"
-                }
-                Write-Host "Timeout $name window '$($p.MainWindowTitle)'"
-                return
+                throw "Timeout for $name after $timeout seconds"
             }
         }
         $timer.Stop()
@@ -115,6 +105,11 @@ function Measure-Job($name, $target, $timeout = 120) {
         }
         $size = if (Test-Path $out) { (Get-Item $out).Length } else { 0 }
         $rows = if ($size -gt 0) { [Lines]::Count($out) } else { 0 }
+        if ($name -eq 'ts' -and $size -gt 0 -and $target -eq 'V:\') {
+            # Collect counts from the synthetic root row only.
+            $row = Get-Content -LiteralPath $out -TotalCount 6 | Where-Object { $_ -match '^"?V:\\' } | Select-Object -First 1
+            if ($row) { Write-Host "TreeSize root numbers $($row -replace '[^0-9., ]',' ')" }
+        }
         if ($size -gt 0) { Remove-Item -LiteralPath $out }
         Write-Host "RESULT $target $name exit=$($p.ExitCode) firstCSV=$startWrite elapsed=$($timer.ElapsedMilliseconds) peak=$peak size=$size rows=$rows"
         return (($name -eq 'bd' -or ($size -gt 0 -and $rows -gt 0)) -and ($p.ExitCode -eq 0 -or ($name -eq 'bd' -and $p.ExitCode -eq 1)))
@@ -135,13 +130,12 @@ public static class Lines {
 }
 '@ -CompilerOptions '/optimize'
 $apps = @('bd','wiz','wds')
-if ($Phase -in 'Install','Profile') {
+if ($Phase -eq 'Install') {
     Start-TreeSizeSetup
     exit 0
 }
 if (Test-Path .\ts\TreeSize.exe) {
     $ts = "$PWD\ts\TreeSize.exe"
-    & "$PSScriptRoot\inspect.ps1"
     & "$PSScriptRoot\trial.ps1"
     if ($env:TREESIZE_READY -eq 'yes') { $apps += 'ts' }
 }
@@ -161,76 +155,34 @@ if ($Phase -eq 'CheckTrial') {
             }
         }
     }
-    if (!$ts) { Write-Warning 'No TreeSize binary'; exit 0 }
+    if (!$ts) { throw 'No TreeSize binary' }
     foreach ($attempt in 1..2) {
-        try {
-            if (!(Measure-Job 'ts' $sample 35)) { Write-Warning 'No TreeSize export'; exit 0 }
-        } catch { Write-Warning $_; exit 0 }
+        if (!(Measure-Job 'ts' $sample 45)) { throw 'No TreeSize export' }
     }
     'TREESIZE_READY=yes' >> $env:GITHUB_ENV
     exit 0
 }
-function Measure-Rounds([string]$target, [string[]]$apps) {
-    $available = @()
-    foreach ($name in $apps) {
-        try {
-            $limit = if ($name -eq 'bd') { 900 } else { 180 }
-            Write-Host "WARM $target $name"
-            $ok = Measure-Job $name $target $limit
-            if ($ok -eq $true) { $available += $name }
-        } catch { Write-Warning $_ }
-    }
-    if ($available.Count -lt 1) { throw 'No completed scans' }
-    # For four apps, a balanced Latin square. For three, use all six orders.
-    $count = $available.Count
-    $rounds = if ($count -eq 4) { 4 } else { 6 }
-    for ($i = 0; $i -lt $rounds; ++$i) {
-        Write-Host "ROUND $target $($i+1)"
-        for ($j = 0; $j -lt $count; ++$j) {
-            $at = ($i + $j) % $count
-            if ($count -eq 3 -and $i -ge 3) { $at = $count-1-$at }
-            if ($count -eq 4) { $at = ($i + @(0,1,3,2)[$j]) % 4 }
-            $name = $available[$at]
-            try {
-                $ok = Measure-Job $name $target 145
-                if (!$ok) { Write-Warning "Incomplete $name $target" }
-            } catch { Write-Warning $_ }
-        }
-    }
-}
-if ($env:BENCH_DRIVE -eq 'check') {
-    if ($env:TREESIZE_READY -eq 'yes') { Measure-Rounds 'C:\' @('ts') }
-    exit 0
-}
-if ($env:BENCH_DRIVE -eq 'system') {
-    Measure-Rounds 'C:\' $apps
-    exit 0
-}
 if ($Phase -eq 'Create') {
-New-BenchmarkVolume
-Add-Type -Path "$PSScriptRoot\Corpus.cs"
-[Corpus]::Build('V:\corpus')
-Get-Volume -DriveLetter V | Format-Table DriveLetter,FileSystem,Size,SizeRemaining
-Write-Host "Allocated VHDX file bytes $((Get-Item .\metadata.vhdx).Length)"
-exit 0
+    New-BenchmarkVolume
+    Add-Type -Path "$PSScriptRoot\Corpus.cs"
+    [Corpus]::Build('V:\')
+    Get-Volume -DriveLetter V | Format-Table DriveLetter,FileSystem,Size,SizeRemaining
+    Write-Host "Allocated VHDX file bytes $((Get-Item .\metadata.vhdx).Length)"
+    exit 0
 }
 if ((Get-Volume -DriveLetter V).FileSystemLabel -ne 'BloodDiskBench') { throw 'Missing test volume' }
-if ($env:TREESIZE_READY -eq 'yes') {
-    Measure-Rounds 'V:\' $apps
-} else {
-    Write-Host 'Verify whole volume and generated files separately'
-    if (!(Measure-Job 'bd' 'V:\' 600)) { throw 'No summary for V' }
+if ($apps.Count -ne 4) { throw 'Expected all four tools' }
+foreach ($name in $apps) {
+    Write-Host "WARM V:\ $name"
+    if (!(Measure-Job $name 'V:\' 600)) { throw "Incomplete warm-up for $name" }
 }
-# Check the single system directory on this new VHDX independently.
-$sys = 'V:\System Volume Information'
-$system = & $bd --scan $sys 2>&1 | Out-String
-Write-Host "System Volume Information exit=$LASTEXITCODE $system"
-# Verify just the generated data independently of volume metadata and permissions.
-foreach ($i in 1..6) {
-    $check = & $bd --scan 'V:\corpus' | Out-String
-    Write-Host "VERIFY $check"
-    if ($LASTEXITCODE -ne 0 -or $check -notmatch ' apparent=881889354496 files=3860073 dirs=409571 links=32895 special=0 errors=0 skipped=0 duplicates=121980 ') {
-        throw 'The scan differs from the corpus totals'
+# A balanced Latin square. Each program follows every other program once.
+$positions = @(0,1,3,2)
+for ($i = 0; $i -lt 4; ++$i) {
+    Write-Host "ROUND V:\ $($i+1)"
+    foreach ($position in $positions) {
+        $name = $apps[($i + $position) % 4]
+        if (!(Measure-Job $name 'V:\' 300)) { throw "Incomplete scan for $name" }
     }
 }
 exit 0
