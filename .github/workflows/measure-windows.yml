@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        drive: [system]
+        drive: [virtual, profile]
     env:
       BENCH_DRIVE: ${{ matrix.drive }}
     runs-on: windows-2025
@@ -25,12 +25,12 @@ jobs:
       - name: Fetch and verify the four packages
         if: matrix.drive != 'profile'
         run: ./tools/windows-bench/run.ps1 Install
+      - name: Verify the two TreeSize demo exports on a small test folder
+        if: matrix.drive == 'virtual'
+        run: ./tools/windows-bench/run.ps1 CheckTrial
       - name: Create the 1 TB NTFS volume and 4,302,539 entries
         if: matrix.drive == 'virtual'
         run: ./tools/windows-bench/run.ps1 Create
-      - name: Check desktop completion signals on a synthetic test folder
-        if: matrix.drive == 'gui'
-        run: ./tools/windows-bench/run.ps1 GUI
       - name: Time complete volume scans
-        if: matrix.drive == 'system' || matrix.drive == 'virtual'
+        if: matrix.drive == 'virtual'
         run: ./tools/windows-bench/run.ps1 Measure

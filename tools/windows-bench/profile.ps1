@@ -34,7 +34,7 @@ function Test-Scan([string]$Target, [string]$Threads, [int]$Limit) {
                 Write-Host "TIMEOUT $Target"
                 $proc.Kill($true)
                 $proc.WaitForExit()
-                break
+                throw 'No completed result'
             }
             $tick = [math]::Min(5000, 2*$tick)
         }
@@ -43,7 +43,9 @@ function Test-Scan([string]$Target, [string]$Threads, [int]$Limit) {
         if ($err.Result) { Write-Host $err.Result.Substring(0,[Math]::Min($err.Result.Length,500)) }
     } finally { if (!$proc.HasExited) { $proc.Kill($true) }; $proc.Dispose() }
 }
-Test-Scan 'C:\Windows\System32' default 12
-Test-Scan 'C:\Windows' default 22
-Test-Scan 'C:\' 1 43
-Test-Scan 'C:\' default 43
+# Measure the initial load and alternate the order of warm pairs.
+Test-Scan 'C:\' 16 600
+foreach ($i in 0..5) {
+    $order = if ($i % 2 -eq 0) { 'default', '16' } else { '16', 'default' }
+    foreach ($threads in $order) { Test-Scan 'C:\' $threads 90 }
+}

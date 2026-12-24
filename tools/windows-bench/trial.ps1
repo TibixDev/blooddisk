@@ -1,6 +1,5 @@
 # The vendor offers a 14-day evaluation in its initial edition selector.
 # Click only that button in the launched process. Never supply a license key.
-param([string]$Exe)
 Add-Type -Name Demo -Namespace Bench -MemberDefinition @'
     public delegate bool Visit(IntPtr hwnd, IntPtr state);
     [DllImport("user32.dll")] public static extern bool EnumWindows(Visit cb, IntPtr state);
@@ -35,18 +34,3 @@ Add-Type -Name Demo -Namespace Bench -MemberDefinition @'
         return selected;
     }
 '@
-$p = Start-Process $Exe -PassThru
-try {
-    foreach ($i in 1..30) {
-        if ($p.WaitForExit(500)) { break }
-        if ([Bench.Demo]::SelectDemo($p.Id)) {
-            Write-Host 'Selected the built-in Demo version'
-            if (!$p.WaitForExit(8000)) {
-                $p.Refresh()
-                Write-Host "Demo window $($p.MainWindowTitle)"
-                if ($p.CloseMainWindow()) { $null = $p.WaitForExit(4000) }
-            }
-            break
-        }
-    }
-} finally { if (!$p.HasExited) { $p.Kill($true); $p.WaitForExit() }; $p.Dispose() }

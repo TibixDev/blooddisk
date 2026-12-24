@@ -1,5 +1,5 @@
 # Use only a fresh GitHub-hosted Windows VM. No raw file listings leave the VM.
-param([ValidateSet('Install','Create','Measure','GUI','Profile')][string]$Phase)
+param([ValidateSet('Install','Create','Measure','CheckTrial','Profile')][string]$Phase)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) { throw 'Expected an ephemeral hosted runner' }
 if ($Phase -in 'Install','Profile') {
@@ -58,7 +58,7 @@ function Start-TreeSizeSetup {
         if (Test-Path .\ts\TreeSize.exe) {
             $script:ts = "$PWD\ts\TreeSize.exe"
             (Get-Item $script:ts).VersionInfo | Select-Object ProductName,ProductVersion
-            & "$PSScriptRoot\trial.ps1" -Exe $script:ts
+
         }
     } catch { Write-Warning $_ }
 }
@@ -73,7 +73,7 @@ function Measure-Job($name, $target, $timeout = 120) {
         'bd'  { $psi.RedirectStandardOutput = $true; @('--scan', $target) }
         'wds' { @('/SaveTo',$out,$target) }
         'wiz' { @($target.TrimEnd('\'),"/export=$out",'/admin=1') }
-        'ts'  { @('/SCAN',$target,'/CSV',$out,'/NOGUI') }
+        'ts'  { @('/SCAN',$target,'/CSV',$out) }
     }
     foreach ($arg in $params) { $psi.ArgumentList.Add($arg) }
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -81,9 +81,16 @@ function Measure-Job($name, $target, $timeout = 120) {
     $p = [Diagnostics.Process]::Start($psi)
     $startWrite = -1
     $sample = 30
+    $trial = $false
+    $probe = 400
     $peak = 0L
     try {
         while (!$p.WaitForExit(10)) {
+            if ($name -eq 'ts' -and !$trial -and $timer.ElapsedMilliseconds -gt $probe -and $probe -lt 15000) {
+                $trial = [Bench.Demo]::SelectDemo($p.Id)
+                if ($trial) { Write-Host "Selected Demo version after $($timer.ElapsedMilliseconds) ms" }
+                $probe = $timer.ElapsedMilliseconds + 150
+            }
             if ($startWrite -lt 0 -and [IO.File]::Exists($out)) { $startWrite = $timer.ElapsedMilliseconds }
             $p.Refresh()
             if (!$p.HasExited) { $peak = [math]::Max($peak,$p.PeakWorkingSet64) }
@@ -97,7 +104,11 @@ function Measure-Job($name, $target, $timeout = 120) {
             }
         }
         $timer.Stop()
-        if ($name -eq 'bd') { Write-Host ($p.StandardOutput.ReadToEnd().Trim()) }
+        if ($name -eq 'bd') {
+            $summary = $p.StandardOutput.ReadToEnd().Trim()
+            Write-Host $summary
+            if ($summary -notmatch ' files=\d+ dirs=\d+ .* ns=\d+$') { throw 'No BloodDisk summary' }
+        }
         $size = if (Test-Path $out) { (Get-Item $out).Length } else { 0 }
         $rows = if ($size -gt 0) { [Lines]::Count($out) } else { 0 }
         if ($size -gt 0) { Remove-Item -LiteralPath $out }
@@ -124,16 +135,21 @@ if ($Phase -in 'Install','Profile') {
     Start-TreeSizeSetup
     exit 0
 }
-if (Test-Path .\ts\TreeSize.exe) { $ts = "$PWD\ts\TreeSize.exe"; $apps += 'ts' }
-if ($Phase -eq 'GUI') {
+if (Test-Path .\ts\TreeSize.exe) {
+    $ts = "$PWD\ts\TreeSize.exe"
+    & "$PSScriptRoot\trial.ps1"
+    $apps += 'ts'
+}
+if ($Phase -eq 'CheckTrial') {
     $sample = Join-Path $work.FullName 'Sample'
     foreach ($i in 1..120) {
         $folder = [IO.Directory]::CreateDirectory("$sample\Album $i")
         foreach ($j in 1..40) { [IO.File]::WriteAllBytes("$folder\image $j.dat", [byte[]]::new(2048)) }
     }
-    $apps = @('ts')
-    $env:BLOOD_UI_FORCE_WARP = '1'
-    & "$PSScriptRoot\inspect.ps1"
+    if (!$ts) { throw 'TreeSize is missing' }
+    foreach ($attempt in 1..2) {
+        if (!(Measure-Job 'ts' $sample 45)) { throw 'TreeSize did not complete the sample export' }
+    }
     exit 0
 }
 function Measure-Rounds([string]$target, [string[]]$apps) {
@@ -147,14 +163,14 @@ function Measure-Rounds([string]$target, [string[]]$apps) {
         } catch { Write-Warning $_ }
     }
     if ($available.Count -lt 1) { throw 'No completed scans' }
-    # Cyclic order balances position. Reverse the second cycle for three apps.
+    # Cyclic order balances position. Reverse the second cycle for three or four apps.
     $count = $available.Count
-    $rounds = if ($count -eq 3) { 6 } elseif ($count -eq 4) { 8 } else { 6 }
+    $rounds = if ($count -eq 4) { 8 } else { 6 }
     for ($i = 0; $i -lt $rounds; ++$i) {
         Write-Host "ROUND $target $($i+1)"
         for ($j = 0; $j -lt $count; ++$j) {
             $at = ($i + $j) % $count
-            if ($count -eq 3 -and $i -ge 3) { $at = $count-1-$at }
+            if ($count -ge 3 -and $i -ge $count) { $at = $count-1-$at }
             $name = $available[$at]
             try {
                 $ok = Measure-Job $name $target 145
@@ -170,10 +186,16 @@ if ($env:BENCH_DRIVE -eq 'system') {
 if ($Phase -eq 'Create') {
 New-BenchmarkVolume
 Add-Type -Path "$PSScriptRoot\Corpus.cs"
-[Corpus]::Build('V:\')
+[Corpus]::Build('V:\corpus')
 Get-Volume -DriveLetter V | Format-Table DriveLetter,FileSystem,Size,SizeRemaining
 Write-Host "Allocated VHDX file bytes $((Get-Item .\metadata.vhdx).Length)"
 exit 0
 }
 if ((Get-Volume -DriveLetter V).FileSystemLabel -ne 'BloodDiskBench') { throw 'Missing test volume' }
 Measure-Rounds 'V:\' $apps
+# Verify just the generated data independently of volume metadata and permissions.
+$check = & $bd --scan 'V:\corpus' | Out-String
+Write-Host "VERIFY $check"
+if ($LASTEXITCODE -ne 0 -or $check -notmatch ' apparent=881889354496 files=3860073 dirs=409571 links=32895 special=0 errors=0 skipped=0 duplicates=121980 ') {
+    throw 'The scan differs from the corpus totals'
+}
