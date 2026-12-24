@@ -32,6 +32,7 @@ From launch to the first map, BloodDisk took **2.08 seconds**, Filelight 4.30 se
 
 This preview is unsigned. Windows can show a warning about the publisher.
 See the [Windows guide](docs/windows.md) for requirements, file actions and known limits.
+The [development build](docs/windows.md#fast-ntfs-scans-in-the-development-build) adds direct NTFS scans for whole drives.
 
 ### Linux
 

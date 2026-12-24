@@ -45,11 +45,12 @@ To print a summary without a window, open PowerShell in the extracted folder and
 The development build can read the NTFS master file table (MFT) directly.
 Preview 1 does not include this feature.
 
-1. Use a build from this branch. Extract the ZIP.
+1. [Build BloodDisk](#build-from-source) or extract the ZIP from a Windows workflow run that includes the MFT scanner.
 2. Right-click `BloodDisk.exe` and select **Run as administrator**.
 3. Select a local NTFS drive such as `C:\` and select **Scan here**.
 
 The progress bar shows how many records BloodDisk has read. BloodDisk then builds the folder tree.
+Look for **MFT scan** beside the elapsed time in the results window.
 An elevated scan can show file names in protected folders. File actions still use Windows access checks.
 
 BloodDisk never requests administrator rights. You can open it as a standard user.
@@ -71,6 +72,8 @@ Both scanners treat junctions and symbolic links as leaves. The MFT scanner uses
 for files that use Windows Overlay Filter compression. It omits NTFS metadata files and other alternate
 data streams. Windows also uses space for the file system itself, so the file total can differ from used space.
 If files change during a scan, scan again to update the results.
+
+See the [Windows benchmark](ntfs-performance.md) for measured times and memory use with BloodDisk and WizTree.
 
 ## File actions
 
@@ -94,6 +97,7 @@ In Git Bash, clone the source with LF line endings and stage the locked UI packa
 ```sh
 git clone -c core.autocrlf=false -c core.eol=lf https://github.com/TibixDev/blooddisk.git
 cd blooddisk
+# To build the exact version in the NTFS benchmark, run git switch --detach b86ac53 here.
 ./tools/prepare
 ./tools/pack-icons
 ```
