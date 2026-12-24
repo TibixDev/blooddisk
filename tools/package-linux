@@ -28,6 +28,9 @@ To open BloodDisk, run ./blooddisk in this folder.
 To add BloodDisk to your application menu, run ./tools/desktop.
 To remove the menu entry, run ./tools/desktop remove.
 
+Press Ctrl+, to open Settings and choose a theme.
+Use Ctrl++ or Ctrl+- to change the interface size. Ctrl+0 restores 100%.
+
 The desktop application needs Wayland or X11 and a Vulkan driver.
 To print disk usage without a window, run ./blooddisk --scan /path/to/folder.
 

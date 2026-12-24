@@ -39,6 +39,9 @@ try {
 BloodDisk for Windows x86-64 (preview)
 
 Extract the ZIP and open BloodDisk.exe. Select a drive or folder, then start a scan.
+Press Ctrl+, to open Settings and choose a theme.
+Use Ctrl++ or Ctrl+- to change the interface size. Ctrl+0 restores 100%.
+
 You can run BloodDisk as a standard user. Windows can skip protected folders.
 For a whole local NTFS drive, select Fast scan. If Windows asks for permission,
 select Yes to restart BloodDisk as administrator and scan the selected drive.

@@ -8,7 +8,7 @@
 2. Select a location in **Locations**.
 3. If you want to scan a subfolder, select it in the list on the right.
 4. Check the path above the list.
-5. Select **Scan here**.
+5. Select **Scan here**. On Windows, if you see [**Fast scan**](windows.md#fast-ntfs-scans) and **Standard**, select the scan you want.
 
 ![The location list shows mounted volumes. The folder list shows the contents of /usr/share.](picker.png)
 
@@ -31,6 +31,8 @@ Choose a theme to see its colors immediately. **Midnight** is the default.
 Use the minus and plus buttons to change the size of the whole interface from 75% to 160%.
 The reset button restores 100%. Press **Esc** to close the panel.
 BloodDisk saves your theme and interface size for the next session.
+
+![Settings shows all nine themes with Blood selected and the interface size set to 110%.](settings.png)
 
 ## Scans on hard disks
 

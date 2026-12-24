@@ -41,7 +41,7 @@ The setup script checks the SHA-256 checksum of the wgpu-native archive.
 It puts the packages and headers in `pkg/` in the project folder.
 
 The script applies two patches to the local copy of the Blood UI toolkit.
-One patch adds [mouse button actions](../tools/linux-input.patch).
+One patch adds [mouse button actions and in-place zoom](../tools/linux-input.patch).
 The other patch changes how the toolkit [resizes the window](../tools/resize.patch).
 The script makes no changes to the system installation of Blood.
 
@@ -86,7 +86,7 @@ The window test uses Vulkan and can run without a display.
 To publish a release, set the same version in [the application](../app/package.blood) and [the build tools](../tools/package.blood).
 Add the release notes to `docs/releases/<version>.md`.
 After the checks pass on `main`, push a tag with the prefix `v` and that version.
-For example, the tag for version `0.3.0` is `v0.3.0`.
+For example, the tag for version `0.4.0` is `v0.4.0`.
 The release job publishes the tested archive and its checksum on GitHub.
 
 ### Icons
