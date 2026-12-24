@@ -16,7 +16,7 @@ test "scan counts hidden files, stops at symlink loops and counts hard links onc
         let t = scan(p, stop, meter)
         assert t.failure == 0 && t.errors == 0 && t.skipped == 0
         assert t.duplicates == 1
-        assert t.nodes[0].files == 2 && t.nodes[0].dirs == 2 && t.nodes[0].links == 1
+        assert t.folder(0).files == 2 && t.folder(0).dirs == 2 && t.folder(0).links == 1
         assert t.nodes[0].apparent == 12
         assert meter.items.load(.Relaxed) == 5
         assert meter.allocated.load(.Relaxed) == t.nodes[0].disk
@@ -53,6 +53,25 @@ test "sparse files retain separate apparent and allocated sizes with raw filenam
     }
 }
 
+test "root-relative opens preserve non-UTF-8 directory names" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("blooddisk-raw-dir")?
+        defer temp.close_quiet()
+        let dir = std.os.DirFd.open_dir(temp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        let name: [u8; 2] = [255, 65]
+        dir.mkdir_at_bytes(name, 448)?
+        let child = dir.open_dir_at_nofollow_bytes(name)?
+        defer std.os.DirFd.close_quiet(move child)
+        child.mkdir_at_bytes("leaf", 448)?
+        let t = scan(temp.path(), std.sync.Atomic.new(false), Meter {})
+        child.unlink_at_bytes("leaf", std.os.AT_REMOVEDIR)?
+        dir.unlink_at_bytes(name, std.os.AT_REMOVEDIR)?
+        assert t.errors == 0 && t.folder(0).dirs == 2
+        assert std.bytes.eq(t.raw(1), name) && t.label(2) == "leaf"
+    }
+}
+
 test "missing roots and cancelled walks never report complete snapshots" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-cancel")?
@@ -65,23 +84,62 @@ test "missing roots and cancelled walks never report complete snapshots" {
     }
 }
 
-test "workers merge a wide tree across directory buffer boundaries" {
+test "workers merge siblings and hard links across directory batches" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("blooddisk-wide")?
         defer temp.close_quiet()
         let p = temp.path()
-        for i in 0..525u64 { std.sys.Fs.make_dir_all("$p/d$i/child")? }
+        let dir = std.os.DirFd.open_dir(p)?
+        defer std.os.DirFd.close_quiet(move dir)
+        std.sys.write_text("$p/source", "shared")?
+        // Leave work in the queue while the first 4096 listings are merged.
+        let count: u64 = 4100
+        for i in 0..count {
+            std.sys.Fs.make_dir_all("$p/d$i/child")?
+            dir.link_at_bytes("source", dir, "d$i/link", 0)?
+        }
         let stop = std.sync.Atomic.new(false)
         let meter = Meter {}
         let t = scan(p, stop, meter)
-        assert t.errors == 0 && t.nodes.len() == 1051
+        assert t.errors == 0 && t.nodes.len() == 3 * count + 2
+        assert t.duplicates == count && t.nodes[0].apparent == 6
+        assert t.folders.len() == 2 * count + 1
         assert meter.allocated.load(.Relaxed) == t.nodes[0].disk
-        assert meter.finished.load(.Relaxed) == 1051
-        assert t.nodes[0].dirs == 1050 && t.nodes[0].end == 526
-        for i in 1..526u64 {
-            assert t.nodes[i].dirs == 1
-            assert t.nodes[t.nodes[i].first.to_u64()].parent.to_u64() == i
+        assert meter.finished.load(.Relaxed) == t.folders.len()
+        assert t.folder(0).dirs.to_u64() == 2 * count && t.folder(0).files.to_u64() == count + 1
+        for i in 1..t.folder(0).end.to_u64() {
+            if t.nodes[i].kind == .File { continue }
+            let folder = t.folder(i)
+            assert folder.dirs == 1 && folder.files == 1
+            for j in folder.first.to_u64()..folder.end.to_u64() {
+                assert t.nodes[j].parent.to_u64() == i
+            }
         }
+    }
+}
+
+test "root-relative opens reach directories beyond the absolute Linux path limit" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("blooddisk-long")?
+        defer temp.close_quiet()
+        let root = temp.path().clone()
+        let part = std.text.repeat("x", 200)
+        while root.len() < 3900 {
+            root.push("/")
+            root.push(std.text.repeat("d", std.num.min(200, 3900 - root.len())))
+        }
+        std.sys.Fs.make_dir_all(root)?
+        let dir = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes(part, 448)?
+        dir.mkdir_at_bytes("$part/leaf", 448)?
+        let stop = std.sync.Atomic.new(false)
+        let meter = Meter {}
+        let t = scan(root, stop, meter)
+        dir.unlink_at_bytes("$part/leaf", std.os.AT_REMOVEDIR)?
+        dir.unlink_at_bytes(part, std.os.AT_REMOVEDIR)?
+        assert t.errors == 0 && t.folder(0).dirs == 2
+        assert t.path(2).to_str()? == "$root/$part/leaf"
     }
 }
 
@@ -93,13 +151,18 @@ test "parallel metadata lookups retain file sizes and hard-link ownership across
         std.sys.write_text("$root/primary", "hard link")?
         let dir = std.os.DirFd.open_dir(root)?
         defer std.os.DirFd.close_quiet(move dir)
-        for i in 0..2048u64 { dir.link_at_bytes("primary", dir, "another-long-link-name-$i", 0)? }
+        // Fill several 64 KiB buffers so both sides of the swap get reused.
+        for i in 0..4096u64 { dir.link_at_bytes("primary", dir, "another-long-link-name-$i", 0)? }
         let meter = Meter {}
         let stop = std.sync.Atomic.new(false)
         let t = scan(root, stop, meter)
-        assert t.nodes[0].files == 2049 && t.duplicates == 2048
+        assert t.folder(0).files == 4097 && t.duplicates == 4096
         assert t.nodes[0].apparent == 9 && t.errors == 0
-        assert meter.items.load(.Relaxed) == 2049 && meter.allocated.load(.Relaxed) == t.nodes[0].disk
+        assert meter.items.load(.Relaxed) == 4097 && meter.allocated.load(.Relaxed) == t.nodes[0].disk
+        let names: Set<str> = Set.new()
+        for i in 1..t.nodes.len() { assert names.insert(t.label(i)) }
+        assert names.contains("primary")
+        for i in 0..4096u64 { assert names.contains("another-long-link-name-$i") }
         assert largest_files(t, 0, true, "").len() == 1
     }
 }

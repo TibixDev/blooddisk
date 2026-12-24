@@ -197,11 +197,11 @@ pub fn treemap(mut v: ui.View<Msg>, s: State, w: f32, h: f32, mut hovered: Hover
 
 test "row highlights distinguish grouped, nested, empty and unhovered entries" {
     let t = Tree { root: "/" }
-    t.nodes.push(Node { first: 1, end: 4 })
-    t.nodes.push(Node { first: 4, end: 5 })
-    t.nodes.push(Node { kind: .File, disk: 10 })
-    t.nodes.push(Node { kind: .File })
-    t.nodes.push(Node { parent: 1, kind: .File, disk: 90 })
+    t.append(Node {}, 1, 4)
+    t.append(Node {}, 4, 5)
+    t.append(Node { kind: .File, disk: 10 })
+    t.append(Node { kind: .File })
+    t.append(Node { parent: 1, kind: .File, disk: 90 })
     aggregate(mut t)
     let s = State { tree: move t, target: "/", tiles: [Item { id: 1, bytes: 90 }, Item { id: REST, bytes: 10 }] }
     assert highlighted_tile(s, .None) is .None

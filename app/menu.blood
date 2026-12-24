@@ -76,11 +76,10 @@ priv fn menu(mut v: ui.View<Msg>, s: State, id: u64, x: f32, y: f32) {
     }
 }
 
-priv fn removal_detail(n: Node, kind: RemovalKind) -> str {
+priv fn removal_detail(n: Node, count: u64, kind: RemovalKind) -> str {
     if kind == .Permanent {
         if n.kind == .Link { return "Only the symbolic link will be deleted. Its target stays intact." }
         if n.kind == .Directory {
-            let count = n.items()
             if count == 0 { return "This empty folder will be deleted." }
             let contents = if count == 1 { "1 item" } else { "${grouped(count)} items" }
             return "This folder and $contents inside it will be deleted."
@@ -121,7 +120,7 @@ priv fn confirmation(mut v: ui.View<Msg>, s: State, request: Removal, ready: boo
                 path_label(mut v, "path", path, 392.0, 12.0, MUTED)
             }
             v.col("details", ui.Box { gap: 5.0 }) { mut v =>
-                label(mut v, "what", removal_detail(n, request.kind), 13.0, ui.FACE_REGULAR, INK)
+                label(mut v, "what", removal_detail(n, s.tree.folder(id).items(), request.kind), 13.0, ui.FACE_REGULAR, INK)
                 if permanent {
                     label(mut v, "warning", "This skips Trash and can’t be undone.", 13.0, ui.FACE_SEMIBOLD, WARNING)
                 }

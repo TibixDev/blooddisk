@@ -217,8 +217,7 @@ priv fn run_removal(mut r: ui.app.Runner<u8, Msg>, mut s: State, request: Remova
     needs { ui.WindowHost, std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.Fs, Volumes } {
     let tree = std.mem.replace(mut s.tree, Tree { root: "" })
     s.target = tree.path(request.id).to_str() ?? ""
-    let node = tree.nodes[request.id]
-    s.progress = Progress { prior_items: if node.kind == .Directory { node.items() + 1 } else { 1 } }
+    s.progress = Progress { prior_items: tree.folder(request.id).items() + 1 }
     let removed = std.sync.Atomic.new<u64>(0)
     let stop = std.sync.Atomic.new(s.cancel)
     let done = std.sync.Latch.new(1)
@@ -260,7 +259,7 @@ priv fn run_scan(mut r: ui.app.Runner<u8, Msg>, mut s: State, render: bool) -> b
     s.show_progress = s.picker.visible || s.tree.nodes.is_empty() || (s.branch == REST && s.tree.root != root)
     s.progress = Progress {}
     if s.branch != REST {
-        s.progress.prior_items = s.tree.nodes[s.branch].items()
+        s.progress.prior_items = s.tree.folder(s.branch).items()
     } else if s.tree.root == root && s.tree.nodes.len() > 1 {
         s.progress.prior_items = s.tree.nodes.len() - 1
     } else { s.progress.used = disk_estimate(root) }

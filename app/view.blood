@@ -85,7 +85,7 @@ priv fn list_row(mut v: ui.View<Msg>, s: State, item: Item, width: f32, hovered:
         // Only Contents reserves a trailing expansion control and its gap.
         let summary_width = width - 60.0 - indent - (if s.largest { 0.0 } else { 36.0 })
         row_summary(mut v, s, item, total, summary_width, ink)
-        if n.kind == .Directory && n.first != n.end && s.query.is_empty() {
+        if n.kind == .Directory && s.tree.folder(item.id).items() > 0 && s.query.is_empty() {
             let open = s.expanded.contains(item.id)
             let arrow = v.style(ui.Style { hover_bg: .Some(color(ACTIVE)), radius: 5.0 })
             v.row("expand", ui.Box {

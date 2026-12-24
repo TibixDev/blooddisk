@@ -4,7 +4,8 @@ namespace blooddisk
 // own blocks before computing the totals for the updated tree.
 priv fn directory_blocks(t: Tree, n: Node) -> u64 {
     let own = n.disk
-    for i in n.first.to_u64()..n.end.to_u64() { own -= t.nodes[i].disk }
+    let folder = t.folders[n.folder.to_u64()]
+    for i in folder.first.to_u64()..folder.end.to_u64() { own -= t.nodes[i].disk }
     own
 }
 
@@ -18,11 +19,11 @@ priv fn append_node(mut dest: Tree, source: Tree, id: u64, parent: u32) {
     node.offset = dest.names.len()
     dest.names.push_bytes(source.raw(id))
     if index != 0 {
-        let p = parent.to_u64()
-        if dest.nodes[p].end == 0 { dest.nodes[p].first = index }
-        dest.nodes[p].end = index + 1
+        let p = dest.nodes[parent.to_u64()].folder.to_u64()
+        if dest.folders[p].end == 0 { dest.folders[p].first = index }
+        dest.folders[p].end = index + 1
     }
-    dest.nodes.push(node)
+    dest.append(node)
 }
 
 priv fn append_issue(mut dest: Tree, issue: Issue, id: u64) {
@@ -61,7 +62,8 @@ pub fn replace_branch(old: Tree, at: u64, move fresh: Tree) -> Tree {
     let ids = Vec.filled<u32>(old.nodes.len(), removed)
     let sizes: Map<u64, (u64, u64)> = Map.new()
     ids[0] = 0
-    out.nodes.reserve(old.nodes.len() - old.nodes[at].items() + fresh.nodes.len() - 1)
+    out.nodes.reserve(old.nodes.len() - old.folder(at).items() + fresh.nodes.len() - 1)
+    out.folders.reserve(old.folders.len() - old.folder(at).dirs.to_u64() + fresh.folders.len() - 1)
     out.names.reserve(old.names.len())
     for i in 0..old.nodes.len() {
         let n = old.nodes[i]

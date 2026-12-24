@@ -40,22 +40,41 @@ test "a capped map preserves all positive bytes in the remainder" {
 
 test "largest files uses a bounded heap and ranks the full subtree" {
     let tree = Tree { root: "/" }
-    tree.nodes.push(Node { first: 1, end: 2 })
-    tree.nodes.push(Node { first: 2, end: 1002 })
-    for i in 0..1000u64 { tree.nodes.push(Node { parent: 1, kind: .File, files: 1, disk: (i * 311) % 1000 }) }
+    tree.append(Node {}, 1, 2)
+    tree.append(Node {}, 2, 1002)
+    for i in 0..1000u64 { tree.append(Node { parent: 1, kind: .File, disk: (i * 311) % 1000 }) }
     aggregate(mut tree)
     let top = largest_files(tree, 0, false, "")
-    assert top.len() == MAX_FILES && tree.nodes[0].files == 1000
+    assert top.len() == MAX_FILES && tree.folder(0).files == 1000
     for i in 0..MAX_FILES { assert top[i].bytes == 999 - i }
+}
+
+test "largest files keeps equal-sized branches and respects the filter scope" {
+    let tree = Tree { root: "/" }
+    tree.names.push_str("hit")
+    tree.append(Node {}, 1, 3)
+    tree.append(Node {}, 3, 4)
+    tree.append(Node {}, 4, 260)
+    tree.append(Node { parent: 1, kind: .File, length: 3, disk: 8, apparent: 30 })
+    // The second folder fills the heap before the first one is visited.
+    for i in 0..MAX_FILES {
+        tree.append(Node { parent: 2, kind: .File, disk: 8, apparent: 10 })
+    }
+    aggregate(mut tree)
+    let top = largest_files(tree, 0, false, "")
+    assert top.len() == MAX_FILES && top[0].id == 3
+    let filtered = largest_files(tree, 0, true, "hit")
+    assert filtered.len() == 1 && filtered[0].id == 3 && filtered[0].bytes == 30
+    assert largest_files(tree, 2, true, "hit").is_empty()
 }
 
 test "visiting a folder changes scope and filters stay local to it" {
     let tree = Tree { root: "/disk" }
     tree.names.push_str("rootA.txtZ")
-    tree.nodes.push(Node { first: 1, end: 2 })
-    tree.nodes.push(Node { first: 2, end: 4, length: 4 })
-    tree.nodes.push(Node { parent: 1, kind: .File, offset: 4, length: 5, disk: 4, files: 1 })
-    tree.nodes.push(Node { parent: 1, kind: .File, offset: 9, length: 1, disk: 12, files: 1 })
+    tree.append(Node {}, 1, 2)
+    tree.append(Node { length: 4 }, 2, 4)
+    tree.append(Node { parent: 1, kind: .File, offset: 4, length: 5, disk: 4 })
+    tree.append(Node { parent: 1, kind: .File, offset: 9, length: 1, disk: 12 })
     aggregate(mut tree)
     let s = State { tree: move tree, target: "/disk" }
     visit(mut s, 1)
@@ -72,10 +91,10 @@ test "visiting a folder changes scope and filters stay local to it" {
 
 test "inline expansion keeps parent order and maps unchanged" {
     let tree = Tree { root: "/disk" }
-    tree.nodes.push(Node { first: 1, end: 3 })
-    tree.nodes.push(Node { first: 3, end: 4 })
-    tree.nodes.push(Node { kind: .File, disk: 8, files: 1 })
-    tree.nodes.push(Node { kind: .File, parent: 1, disk: 24, files: 1 })
+    tree.append(Node {}, 1, 3)
+    tree.append(Node {}, 3, 4)
+    tree.append(Node { kind: .File, disk: 8 })
+    tree.append(Node { kind: .File, parent: 1, disk: 24 })
     aggregate(mut tree)
     let s = State { tree: move tree, target: "/disk" }
     refresh_view(mut s)
@@ -89,14 +108,14 @@ test "inline expansion keeps parent order and maps unchanged" {
 test "refresh matches paths despite shuffled node indices and retains good data on failure" {
     let old = Tree { root: "/disk" }
     old.names.push_str("photos")
-    old.nodes.push(Node { first: 1, end: 2 })
-    old.nodes.push(Node { length: 6 })
+    old.append(Node {}, 1, 2)
+    old.append(Node { length: 6 })
     let s = State { tree: move old, folder: 1, target: "/disk" }
     let fresh = Tree { root: "/disk" }
     fresh.names.push_str("musicphotos")
-    fresh.nodes.push(Node { first: 1, end: 3 })
-    fresh.nodes.push(Node { length: 5 })
-    fresh.nodes.push(Node { offset: 5, length: 6 })
+    fresh.append(Node {}, 1, 3)
+    fresh.append(Node { length: 5 })
+    fresh.append(Node { offset: 5, length: 6 })
     accept_scan(mut s, move fresh)
     assert s.folder == 2 && current_path(s, s.folder) == "/disk/photos"
     accept_scan(mut s, Tree { root: "/missing", failure: 2 })
@@ -106,10 +125,10 @@ test "refresh matches paths despite shuffled node indices and retains good data 
 test "changing size mode reorders the view without losing expansion, filter or selection" {
     let tree = Tree { root: "/disk" }
     tree.names.push_str("folderkeepother")
-    tree.nodes.push(Node { first: 1, end: 3 })
-    tree.nodes.push(Node { length: 6, first: 3, end: 4 })
-    tree.nodes.push(Node { kind: .File, files: 1, offset: 10, length: 5, disk: 8, apparent: 3 })
-    tree.nodes.push(Node { kind: .File, files: 1, parent: 1, offset: 6, length: 4, disk: 4, apparent: 7 })
+    tree.append(Node {}, 1, 3)
+    tree.append(Node { length: 6 }, 3, 4)
+    tree.append(Node { kind: .File, offset: 10, length: 5, disk: 8, apparent: 3 })
+    tree.append(Node { kind: .File, parent: 1, offset: 6, length: 4, disk: 4, apparent: 7 })
     aggregate(mut tree)
     let s = State { tree: move tree, target: "/disk", selected: 3 }
     assert s.expanded.insert(1)
@@ -128,10 +147,10 @@ test "changing size mode reorders the view without losing expansion, filter or s
 
 test "bounded nested map agrees with the full sorted list including equal sizes" {
     let tree = Tree { root: "/disk" }
-    tree.nodes.push(Node { first: 1, end: 2 })
-    tree.nodes.push(Node { first: 2, end: 600 })
+    tree.append(Node {}, 1, 2)
+    tree.append(Node {}, 2, 600)
     for i in 2..600u64 {
-        tree.nodes.push(Node { kind: .File, files: 1, parent: 1, disk: (i * 13) % 17 })
+        tree.append(Node { kind: .File, parent: 1, disk: (i * 13) % 17 })
     }
     aggregate(mut tree)
     let s = State { tree: move tree, target: "/disk" }
@@ -155,10 +174,10 @@ test "bounded nested map agrees with the full sorted list including equal sizes"
 test "name filtering agrees with visible labels for ASCII, Unicode and control bytes" {
     let names = ["abc", "AABBb", "cAbC", "folder/A", "ReadMe.DOC", "Résumé", "東京", "trip\nnotes", "notes\t1", "last"]
     let t = Tree { root: "/" }
-    t.nodes.push(Node { first: 1, end: names.len().to_u32() + 1 })
+    t.append(Node {}, 1, names.len().to_u32() + 1)
     for name in names {
-        t.nodes.push(Node {
-            kind: .File, files: 1, disk: 12, offset: t.names.len(), length: name.len().to_u16()
+        t.append(Node {
+            kind: .File, disk: 12, offset: t.names.len(), length: name.len().to_u16()
         })
         t.names.push_str(name)
     }

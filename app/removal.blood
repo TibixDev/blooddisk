@@ -89,7 +89,8 @@ priv fn delete_scanned(dir: std.os.DirFd, t: Tree, id: u64, mut name: std.bytes.
         check_identity(t, id, st)?
         if (st.attributes_mask & STATX_ATTR_MOUNT_ROOT) == 0 { fail std.os.Errno { code: std.os.ENOSYS } }
         if (st.attributes & STATX_ATTR_MOUNT_ROOT) != 0 { fail std.os.Errno { code: std.os.EXDEV } }
-        for child in n.first.to_u64()..n.end.to_u64() {
+        let contents = t.folder(id)
+        for child in contents.first.to_u64()..contents.end.to_u64() {
             delete_scanned(sub, t, child, mut name, stop, removed)?
         }
     }

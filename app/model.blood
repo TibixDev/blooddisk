@@ -67,7 +67,7 @@ priv fn biggest_first(a: Item, b: Item) -> std.Ordering {
 }
 
 priv fn children(t: Tree, folder: u64, apparent: bool) -> Vec<Item> {
-    let n = t.nodes[folder]
+    let n = t.folder(folder)
     let out: Vec<Item> = Vec.with_capacity((n.end - n.first).to_u64())
     for i in n.first.to_u64()..n.end.to_u64() {
         out.push(Item { id: i, bytes: bytes(t.nodes[i], apparent) })
@@ -123,7 +123,7 @@ priv fn keep_largest(mut heap: Vec<Item>, x: Item, limit: u64) {
 // A nested map needs only INNER_LIMIT winners and the sum of the rest.
 // Even a directory with millions of entries needs just one small heap.
 priv fn nested_tiles(t: Tree, folder: u64, apparent: bool) -> Vec<Item> {
-    let n = t.nodes[folder]
+    let n = t.folder(folder)
     let best: Vec<Item> = []
     let total: u64 = 0
     for i in n.first.to_u64()..n.end.to_u64() {
@@ -161,13 +161,19 @@ priv fn matches(t: Tree, i: u64, key: str) -> bool {
 }
 
 pub fn largest_files(t: Tree, folder: u64, apparent: bool, key: str) -> Vec<Item> {
+    // A name filter can leave the heap empty for the entire search. At the
+    // root, read the whole array sequentially in that case.
+    let linear = folder == 0 && !key.is_empty()
     let stack: Vec<u64> = [folder]
     let best: Vec<Item> = []
     while stack.try_pop() is .Some(i) {
-        let dir = t.nodes[i]
+        // A folder total bounds every file in it. Keep equal sizes in play
+        // because the lower node id wins a tie.
+        if best.len() == MAX_FILES && bytes(t.nodes[i], apparent) < best[0].bytes { continue }
+        let dir = if linear { Folder { first: 1, end: t.nodes.len().to_u32() } } else { t.folder(i) }
         for j in dir.first.to_u64()..dir.end.to_u64() {
             let n = t.nodes[j]
-            if n.kind == .Directory { stack.push(j); continue }
+            if !linear && n.kind == .Directory { stack.push(j); continue }
             if n.kind != .File || n.status == .Duplicate { continue }
             let size = bytes(n, apparent)
             let candidate = Item { id: j, bytes: size }
@@ -270,7 +276,7 @@ priv fn relocate(old: Tree, folder: u64, fresh: Tree, exact: bool) -> u64 {
     while i != 0 { path.push(i); i = old.nodes[i].parent.to_u64() }
     let at: u64 = 0
     while path.try_pop() is .Some(part) {
-        let n = fresh.nodes[at]
+        let n = fresh.folder(at)
         let before = at
         for j in n.first.to_u64()..n.end.to_u64() {
             if fresh.nodes[j].kind == old.nodes[part].kind && std.bytes.eq(old.raw(part), fresh.raw(j)) {

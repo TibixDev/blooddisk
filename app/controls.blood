@@ -184,9 +184,10 @@ pub fn metrics(mut v: ui.View<Msg>, s: State, width: f32) {
     let gauge: f32 = if width < 910.0 { 144.0 } else if compact { 165.0 } else { 190.0 }
     let font = ui.Font.sized(pt, ui.FACE_SEMIBOLD)
     let size = format_size(bytes(n, s.apparent))
-    let files = grouped(n.files.to_u64())
-    let dirs = grouped(n.dirs.to_u64())
-    let links = grouped(n.links.to_u64())
+    let counts = s.tree.folder(s.folder)
+    let files = grouped(counts.files.to_u64())
+    let dirs = grouped(counts.dirs.to_u64())
+    let links = grouped(counts.links.to_u64())
     let left = v.measure_text(size, font) + v.measure_text(files, font) + v.measure_text(dirs, font)
     let spare = width - left - 230.0 - gauge - 7.0 * gap
     v.row("metrics", ui.Box { h: .Fixed(98.0), gap, pad: ui.Insets.xy(24.0, 0.0), align: .Center }) { mut v =>
@@ -195,7 +196,7 @@ pub fn metrics(mut v: ui.View<Msg>, s: State, width: f32) {
         metric(mut v, "files", files, "Files", pt)
         divider(mut v, "sep2", 38.0)
         metric(mut v, "dirs", dirs, "Folders", pt)
-        if n.links > 0 && spare > 2.0 * gap + std.num.max(65.0, v.measure_text(links, font)) {
+        if counts.links > 0 && spare > 2.0 * gap + std.num.max(65.0, v.measure_text(links, font)) {
             divider(mut v, "sep3", 38.0)
             metric(mut v, "links", links, "Symlinks", pt)
         }

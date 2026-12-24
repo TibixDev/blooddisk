@@ -65,8 +65,8 @@ test "raw names are never round tripped through replacement characters for actio
     provide { std.sys.Host, std.os.Libc } {
         let t = Tree { root: "/disk" }
         t.names.push_byte(255)
-        t.nodes.push(Node { first: 1, end: 2 })
-        t.nodes.push(Node { kind: .File, length: 1 })
+        t.append(Node {}, 1, 2)
+        t.append(Node { kind: .File, length: 1 })
         let s = State { tree: move t, target: "/disk", pending: false }
         popup_action(mut s, .Context { id: 1, x: 1.0, y: 1.0 })
         assert s.popup is .Closed && !s.notice.is_empty() && s.clipboard.is_empty()
@@ -138,7 +138,7 @@ test "confirmed permanent deletion removes only the chosen subtree and refreshes
         assert !std.sys.Fs.exists(target)? && std.sys.Fs.read_text("$path/keep")? == "keep"
         accept_scan(mut s, scan(path, stop, Meter {}))
         assert s.feedback.contains("Deleted permanently") && !s.feedback.contains("Trash")
-        assert s.tree.nodes[0].files == 1 && s.tree.nodes[0].dirs == 1 && s.tree.nodes[0].links == 0
+        assert s.tree.folder(0).files == 1 && s.tree.folder(0).dirs == 1 && s.tree.folder(0).links == 0
         assert s.selected == find_path(s.tree, "$path/keep") && find_path(s.tree, target) == REST
     }
 }
@@ -195,11 +195,11 @@ test "unscanned files survive partial deletion and its warning survives the refr
 
 test "incomplete branches and skipped descendants block permanent deletion" {
     let t = Tree { root: "/disk", skipped: 1 }
-    t.nodes.push(Node { first: 1, end: 4 })
-    t.nodes.push(Node { status: .Incomplete })
-    t.nodes.push(Node { first: 4, end: 5 })
-    t.nodes.push(Node {})
-    t.nodes.push(Node { parent: 2 })
+    t.append(Node {}, 1, 4)
+    t.append(Node { status: .Incomplete })
+    t.append(Node {}, 4, 5)
+    t.append(Node {})
+    t.append(Node { parent: 2 })
     t.issues.push(Issue { directory: 4, errors: 0, skipped: 1, code: 0 })
     assert !complete_for_delete(t, 1) && !complete_for_delete(t, 2)
     assert complete_for_delete(t, 3)
@@ -240,7 +240,7 @@ test "a local rescan replaces only the changed subtree and keeps navigation" {
         std.sys.write_text("$path/trip/2026/sea", "beach")?
         accept_scan(mut s, scan(path, stop, Meter {}))
         assert s.branch == REST && s.tree.root == root && s.target == root
-        assert s.tree.nodes[0].files == 3 && s.tree.nodes[0].dirs == 5 && s.tree.nodes[0].apparent == 11
+        assert s.tree.folder(0).files == 3 && s.tree.folder(0).dirs == 5 && s.tree.nodes[0].apparent == 11
         assert s.tree.nodes.len() == 9
         assert find_path(s.tree, "$root/other/new") == REST
         assert find_path(s.tree, "$path/album") == REST
@@ -256,7 +256,7 @@ test "a local rescan replaces only the changed subtree and keeps navigation" {
             let at = find_path(s.tree, full.path(i).to_str()?)
             assert at != REST && full.nodes[i].disk == s.tree.nodes[at].disk
             assert full.nodes[i].apparent == s.tree.nodes[at].apparent
-            let n = s.tree.nodes[at]
+            let n = s.tree.folder(at)
             for j in n.first.to_u64()..n.end.to_u64() { assert s.tree.nodes[j].parent.to_u64() == at }
         }
     }
@@ -282,18 +282,18 @@ test "after a local refresh hard links still own exactly one copy across branche
         assert fresh.duplicates == 1 && fresh.nodes[0].apparent == 9
         std.sys.Fs.remove(t.path(owner).to_str()?)?
         let after = replace_branch(t, dir, scan(path, stop, Meter {}))
-        assert after.duplicates == 0 && after.nodes[0].files == 1 && after.nodes[0].apparent == 9
+        assert after.duplicates == 0 && after.folder(0).files == 1 && after.nodes[0].apparent == 9
         assert largest_files(after, 0, true, "").len() == 1
     }
 }
 
 test "a stale or cancelled refresh retains the last complete snapshot" {
     let tree = Tree { root: "/root", device: 12 }
-    tree.nodes.push(Node { first: 1, end: 2 })
-    tree.nodes.push(Node { ino: 8 })
+    tree.append(Node {}, 1, 2)
+    tree.append(Node { ino: 8 })
     let s = State { tree: move tree, target: "/root", branch: 1 }
     let fresh = Tree { root: "/root", device: 12 }
-    fresh.nodes.push(Node { ino: 17 })
+    fresh.append(Node { ino: 17 })
     accept_scan(mut s, move fresh)
     assert !s.notice.is_empty() && s.tree.nodes.len() == 2 && s.branch == REST
     s.branch = 1
@@ -316,7 +316,7 @@ test "a new hard link to a cached file does not inflate partial scan totals" {
         let id = find_path(t, "$root/photos")
         let updated = replace_branch(t, id, scan("$root/photos", stop, Meter {}))
         assert updated.duplicates == 1 && updated.nodes[0].apparent == 6
-        assert updated.nodes[0].files == 2 && updated.nodes[0].items() == 3
+        assert updated.folder(0).files == 2 && updated.folder(0).items() == 3
     }
 }
 
