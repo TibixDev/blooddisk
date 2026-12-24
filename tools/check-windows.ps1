@@ -12,6 +12,7 @@ Push-Location $work
 try {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
     $Exe = Join-Path $work "$name\BloodDisk.exe"
+    if ((Get-Item $Exe).VersionInfo.ProductName -ne 'BloodDisk') { throw 'Wrong product metadata' }
     $root = Join-Path $work 'Sample folder'
     $folder = Join-Path $root '測試 Țară'
     [IO.Directory]::CreateDirectory($folder) | Out-Null
@@ -60,6 +61,7 @@ try {
         throw 'The Windows desktop did not present a frame within 30 seconds'
     }
     if ($window.ExitCode -ne 0) { throw "Window failed with exit code $($window.ExitCode)" }
+    & "$PSScriptRoot\check-windows-dialog.ps1" -Exe $Exe
 } finally {
     $env:USERPROFILE = $profilePath
     Pop-Location
