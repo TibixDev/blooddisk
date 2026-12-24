@@ -152,16 +152,8 @@ if ($Phase -eq 'CheckTrial') {
     }
     if (!$ts) { throw 'TreeSize is missing' }
     & "$PSScriptRoot\inspect.ps1"
-    if (!(Measure-Job 'ts' $sample 15)) {
-        Write-Host 'Checking for an evaluation window when launched with no flags'
-        $proc = Start-Process $ts -PassThru
-        try {
-            for ($i = 0; $i -lt 12; ++$i) {
-                if ($proc.WaitForExit(1000)) { break }
-                if ($i -in 3,7,10) { Write-Host "Window $([Bench.Desktop]::Describe($proc.Id))" }
-                if ($i -gt 3 -and [Bench.Demo]::SelectDemo($proc.Id)) { Write-Host 'Selected Demo version' }
-            }
-        } finally { if (!$proc.HasExited) { $proc.Kill($true); $proc.WaitForExit() }; $proc.Dispose() }
+    foreach ($attempt in 1..2) {
+        if (!(Measure-Job 'ts' $sample 25)) { throw 'TreeSize could not export the test folder' }
     }
     exit 0
 }
@@ -176,14 +168,15 @@ function Measure-Rounds([string]$target, [string[]]$apps) {
         } catch { Write-Warning $_ }
     }
     if ($available.Count -lt 1) { throw 'No completed scans' }
-    # Cyclic order balances position. Reverse the second cycle for three or four apps.
+    # For four apps, a balanced Latin square. For three, use all six orders.
     $count = $available.Count
-    $rounds = if ($count -eq 4) { 8 } else { 6 }
+    $rounds = if ($count -eq 4) { 4 } else { 6 }
     for ($i = 0; $i -lt $rounds; ++$i) {
         Write-Host "ROUND $target $($i+1)"
         for ($j = 0; $j -lt $count; ++$j) {
             $at = ($i + $j) % $count
-            if ($count -ge 3 -and $i -ge $count) { $at = $count-1-$at }
+            if ($count -eq 3 -and $i -ge 3) { $at = $count-1-$at }
+            if ($count -eq 4) { $at = ($i + @(0,1,3,2)[$j]) % 4 }
             $name = $available[$at]
             try {
                 $ok = Measure-Job $name $target 145
