@@ -3,6 +3,7 @@ namespace blooddisk
 @derive(Copy)
 pub enum Popup {
     Closed
+    Settings
     Menu { id: u64, x: f32, y: f32 }
     Confirm { request: Removal, ready: bool }
 }
@@ -185,6 +186,7 @@ pub fn popup_action(mut s: State, move msg: Msg) needs { std.sys.Fs, Win32 } {
         return
     }
     match s.popup {
+        .Settings => if msg is .SetTheme(theme) { s.prefs.theme = theme }
         .Closed => if msg is .Context { id, x, y } {
             if id >= s.tree.nodes.len() { return }
             s.feedback = ""

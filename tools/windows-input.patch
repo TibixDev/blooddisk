@@ -83,3 +83,29 @@
      ev_buf[0] = ev;
      return 1uLL;
  }
+--- a/win/shell_win.c
++++ b/win/shell_win.c
+@@ -3313,8 +3313,21 @@
+     AcquireSRWLockShared(&s->a11y_mu);
+     if (s->a11y) ui_win_a11y_set_scale(s->a11y, s->scale, next_ui);
+     ReleaseSRWLockShared(&s->a11y_mu);
+-    resize_hwnd_for_shell(s);
+-    if (!win_shell_alive(s)) return 0uLL;
++    // Keep the client area and maximized state while changing logical size.
++    RECT client;
++    if (!s->headless && s->hwnd && GetClientRect(s->hwnd, &client) &&
++        client.right > 0 && client.bottom > 0) {
++        float es = effective_scale(s);
++        float w = roundf((float)client.right / es), h = roundf((float)client.bottom / es);
++        s->w_pt = (uint32_t)fminf(16384.0f, fmaxf(w, ceilf(s->min_w_pt)));
++        s->h_pt = (uint32_t)fminf(16384.0f, fmaxf(h, ceilf(s->min_h_pt)));
++        if ((s->w_pt > w || s->h_pt > h) && !IsZoomed(s->hwnd) && !s->fullscreen) {
++            resize_hwnd_for_shell(s);
++            if (!win_shell_alive(s)) return 0uLL;
++        }
++        (void)push_event_shell(s, (HostEvent){ .kind = EV_RESIZE,
++            .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns() });
++    }
+     resize_gpu_for_shell(s);
+     return 1uLL;
+ }

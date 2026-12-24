@@ -15,26 +15,26 @@ pub fn context_target(mut v: ui.View<Msg>, id: u64) {
 }
 
 priv fn menu_item(mut v: ui.View<Msg>, s: State, key: str, glyph: Icon, text: str, danger: bool, move msg: Msg) {
-    let ink = if danger { ACCENT } else { INK }
+    let ink = if danger { s.colors.danger } else { s.colors.ink }
     let st = v.style(ui.Style {
-        radius: 6.0, hover_bg: .Some(color(if danger { 0x462936 } else { ACTIVE }))
-        pressed_bg: .Some(color(BG))
+        radius: 6.0, hover_bg: .Some(color(if danger { s.colors.danger_hover } else { s.colors.active }))
+        pressed_bg: .Some(color(s.colors.bg))
     })
     v.row(key, ui.Box { h: .Fixed(37.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
         icon(mut v, s, "glyph", glyph, color(ink))
         label(mut v, "text", text, 13.0, ui.FACE_MEDIUM, ink)
         if msg is .CopyPath {
             v.space()
-            label(mut v, "shortcut", "Ctrl+C", 11.5, ui.FACE_MEDIUM, MUTED)
+            label(mut v, "shortcut", "Ctrl+C", 11.5, ui.FACE_MEDIUM, s.colors.muted)
         }
     }
     v.on_click(move msg)
 }
 
-priv fn surface(mut v: ui.View<Msg>) -> ui.StyleId {
+pub fn surface(mut v: ui.View<Msg>, s: State) -> ui.StyleId {
     v.style(ui.Style {
         overlay: true, blocks_input: true, radius: 12.0
-        bg: .Some(color(0x22242e)), border: .Some(color(0x424652)), border_w: 1.0
+        bg: .Some(color(s.colors.surface)), border: .Some(color(s.colors.outline)), border_w: 1.0
         shadow_blur: 24.0, shadow_alpha: 0.45, shadow_dy: 7.0
         fade_enter: true, enter_dy: 4.0, transition: .Curve(ui.motion.SWIFT.enter)
     })
@@ -60,20 +60,20 @@ priv fn menu(mut v: ui.View<Msg>, s: State, id: u64, x: f32, y: f32) {
         right: 0.0, bottom: 0.0
     }
     v.col("position", ui.Box { pad: inset, h: .Fill }) { mut v =>
-        let st = surface(mut v)
+        let st = surface(mut v, s)
         v.col("menu", ui.Box { w: .Fixed(w), pad: ui.Insets.all(6.0), style: st }) { mut v =>
             popup_keys(mut v)
             v.key(.Char('c'), ui.Mods { cmd: true }, .CopyPath)
             v.row("heading", ui.Box { h: .Fixed(33.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                if id == 0 { path_label(mut v, "name", s.tree.label(id), w - 36.0, 12.0, MUTED) }
-                else { file_label(mut v, "name", s.tree.label(id), w - 36.0, 12.0, ui.FACE_SEMIBOLD, MUTED) }
+                if id == 0 { path_label(mut v, "name", s.tree.label(id), w - 36.0, 12.0, s.colors.muted) }
+                else { file_label(mut v, "name", s.tree.label(id), w - 36.0, 12.0, ui.FACE_SEMIBOLD, s.colors.muted) }
             }
-            rule(mut v, "line")
+            rule(mut v, s, "line")
             let open = if std.os.windows() { "Open in File Explorer" } else { "Open in file manager" }
             menu_item(mut v, s, "open", .Open, open, false, .Reveal)
             menu_item(mut v, s, "copy", .Copy, "Copy path", false, .CopyPath)
             if removable {
-                rule(mut v, "removal")
+                rule(mut v, s, "removal")
                 menu_item(mut v, s, "trash", .Trash, "Move to ${trash_name()}…", false, .AskRemove(.Trash))
                 menu_item(mut v, s, "delete", .Shredder, "Delete permanently…", true, .AskRemove(.Permanent))
             }
@@ -106,28 +106,28 @@ priv fn confirmation(mut v: ui.View<Msg>, s: State, request: Removal, ready: boo
     let glyph: Icon = if permanent { .Shredder } else { .Trash }
     let verb = if permanent { "Delete permanently" } else { "Move to ${trash_name()}" }
     v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let st = surface(mut v)
+        let st = surface(mut v, s)
         v.col("confirm", ui.Box { w: .Fixed(462.0), pad: ui.Insets.all(22.0), gap: 16.0, style: st }) { mut v =>
             v.describe_dialog()
             popup_keys(mut v)
             v.row("title", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                icon(mut v, s, "icon", glyph, color(ACCENT))
-                label(mut v, "title", "$verb?", 20.0, ui.FACE_BOLD, WHITE)
+                icon(mut v, s, "icon", glyph, color(s.colors.danger))
+                label(mut v, "title", "$verb?", 20.0, ui.FACE_BOLD, s.colors.title)
             }
-            let target = fill(mut v, BAR, 7.0)
+            let target = fill(mut v, s.colors.bar, 7.0)
             v.col("item", ui.Box { style: target, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
                 v.row("name", ui.Box { align: .Center }) { mut v =>
-                    file_label(mut v, "entry", name, 285.0, 14.0, ui.FACE_SEMIBOLD, WHITE)
+                    file_label(mut v, "entry", name, 285.0, 14.0, ui.FACE_SEMIBOLD, s.colors.title)
                     v.space()
                     let size = if n.status == .Duplicate { "Hard link" } else { format_size(bytes(n, s.apparent)) }
-                    label(mut v, "size", size, 13.0, ui.FACE_MEDIUM, INK)
+                    label(mut v, "size", size, 13.0, ui.FACE_MEDIUM, s.colors.ink)
                 }
-                path_label(mut v, "path", path, 392.0, 12.0, MUTED)
+                path_label(mut v, "path", path, 392.0, 12.0, s.colors.muted)
             }
             v.col("details", ui.Box { gap: 5.0 }) { mut v =>
-                label(mut v, "what", removal_detail(n, s.tree.folder(id).items(), request.kind), 13.0, ui.FACE_REGULAR, INK)
+                label(mut v, "what", removal_detail(n, s.tree.folder(id).items(), request.kind), 13.0, ui.FACE_REGULAR, s.colors.ink)
                 if permanent {
-                    label(mut v, "warning", "This skips ${trash_name()} and can’t be undone.", 13.0, ui.FACE_SEMIBOLD, WARNING)
+                    label(mut v, "warning", "This skips ${trash_name()} and can’t be undone.", 13.0, ui.FACE_SEMIBOLD, s.colors.warning)
                 }
             }
             v.row("controls", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
@@ -142,7 +142,7 @@ priv fn confirmation(mut v: ui.View<Msg>, s: State, request: Removal, ready: boo
 
 pub fn popup_view(mut v: ui.View<Msg>, s: State) {
     if s.popup is .Closed { return }
-    let confirm = s.popup is .Confirm { .. }
+    let confirm = s.popup is .Confirm { .. } || s.popup is .Settings
     let overlay = v.style(ui.Style {
         overlay: true, blocks_input: true
         bg: .Some(ui.Color.from_rgb(0x080910, if confirm { 0.68 } else { 0.0 }))
@@ -153,6 +153,7 @@ pub fn popup_view(mut v: ui.View<Msg>, s: State) {
         v.on_click(.Dismiss)
         v.decorative()
         match s.popup {
+            .Settings => settings_view(mut v, s)
             .Menu { id, x, y } => menu(mut v, s, id, x, y)
             .Confirm { request, ready } => confirmation(mut v, s, request, ready)
             .Closed => {}

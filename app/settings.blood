@@ -1,0 +1,237 @@
+namespace blooddisk
+
+@derive(Copy, Eq)
+pub struct Preferences {
+    pub theme: Theme = .Midnight
+    pub zoom: u64 = 100
+}
+
+pub const MIN_ZOOM: u64 = 75
+pub const MAX_ZOOM: u64 = 160
+
+pub fn Preferences.read(folder: str) -> Preferences needs { std.sys.Fs } {
+    let prefs = Preferences {}
+    if folder.is_empty() { return prefs }
+    let path = std.path.join(folder, "settings")
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return prefs }
+    if info.kind != .File || info.len > 4096 { return prefs }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    for line in std.text.lines(text) {
+        let pair = std.text.split_once(line.trim(), "=") catch { NotFound {} => continue }
+        match pair.before {
+            "theme" => for t in THEMES { if pair.after == t.name() { prefs.theme = t } }
+            "zoom" => {
+                let zoom = std.num.parse_u64(pair.after) ?? 0
+                if zoom >= MIN_ZOOM && zoom <= MAX_ZOOM { prefs.zoom = zoom }
+            }
+            _ => {}
+        }
+    }
+    prefs
+}
+
+pub fn Preferences.save(p: Preferences, folder: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    let text = "theme=${p.theme.name()}\nzoom=${p.zoom}\n"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "settings"), text)?
+    } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn show_toast(mut s: State, move message: str) {
+    s.toast = move message
+    s.toast_id += 1
+}
+
+pub fn zoom(mut s: State, change: i32) {
+    let z = s.prefs.zoom
+    s.prefs.zoom = if change == 0 { 100 }
+        else if change > 0 { std.num.min(MAX_ZOOM, (z / 10 + 1) * 10) }
+        else { std.num.max(MIN_ZOOM, (z - 1) / 10 * 10) }
+    if !(s.popup is .Settings) {
+        let suffix = if s.prefs.zoom == MAX_ZOOM { "  ·  Maximum" }
+            else if s.prefs.zoom == MIN_ZOOM { "  ·  Minimum" } else { "" }
+        show_toast(mut s, "UI size  ${s.prefs.zoom}%$suffix")
+    }
+}
+
+pub fn zoom_keys(mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    let shifted = ui.Mods { cmd: true, shift: true }
+    // XKB can deliver '+' while Windows reports the unshifted '='.
+    v.key(.Char('+'), ctrl, .Zoom(1))
+    v.key(.Char('='), ctrl, .Zoom(1))
+    v.key(.Char('+'), shifted, .Zoom(1))
+    v.key(.Char('='), shifted, .Zoom(1))
+    v.key(.Char('-'), ctrl, .Zoom(-1))
+    v.key(.Char('0'), ctrl, .Zoom(0))
+}
+
+priv fn zoom_controls(mut v: ui.View<Msg>, s: State) {
+    let c = s.colors
+    let z = s.prefs.zoom
+    v.row("zoom", ui.Box { h: .Fixed(46.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.col("caption", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            label(mut v, "title", "Interface size", 14.0, ui.FACE_SEMIBOLD, c.title)
+            label(mut v, "keys", "Ctrl +   ·   Ctrl −   ·   Ctrl 0 to reset", 12.0, ui.FACE_REGULAR, c.muted)
+        }
+        v.space()
+        let st = v.style(ui.Style {
+            bg: .Some(color(c.bg)), radius: 8.0, border_w: 1.0, border: .Some(color(c.line))
+        })
+        v.row("controls", ui.Box { w: .Hug, h: .Fixed(38.0), pad: ui.Insets.xy(3.0, 0.0), style: st, align: .Center }) { mut v =>
+            tool(mut v, s, "smaller", "Zoom out", .Minus, z > MIN_ZOOM, .Zoom(-1))
+            v.row("amount", ui.Box { w: .Fixed(70.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                label(mut v, "value", "$z%", 14.0, ui.FACE_SEMIBOLD, c.title)
+            }
+            tool(mut v, s, "larger", "Zoom in", .Plus, z < MAX_ZOOM, .Zoom(1))
+        }
+        tool(mut v, s, "reset", "Reset zoom to 100%", .Reset, z != 100, .Zoom(0))
+    }
+}
+
+// Preview the same ordered tile colors as the live map, on the theme's
+// own background. Keep the name and selection check in the active theme.
+priv fn choice(mut v: ui.View<Msg>, s: State, i: u64, compact: bool) {
+    let theme = THEMES[i]
+    let name = theme.name()
+    let chosen = s.prefs.theme == theme
+    let c = s.colors
+    let preview = theme.colors()
+    let style = v.style(ui.Style {
+        bg: .Some(color(if chosen { c.selection } else { c.bar }))
+        border: .Some(color(if chosen { c.accent } else { c.outline }))
+        border_w: if chosen { 2.0 } else { 1.0 }, radius: 9.0
+        hover_bg: .Some(color(if chosen { c.selection_hover } else { c.active }))
+        pressed_bg: .Some(color(c.hover))
+    })
+    let h: f32 = if compact { 25.0 } else { 40.0 }
+    v.col_at("theme", i, ui.Box {
+        w: .Fixed(164.0), h: .Fixed(h + 42.0), gap: 5.0, pad: ui.Insets.all(8.0), style
+    }) { mut v =>
+        let bg = fill(mut v, preview.bg, 5.0)
+        v.row("swatch", ui.Box { h: .Fixed(h), style: bg }) { mut v =>
+            let half = (h - 10.0) / 2.0
+            let tiles = [
+                ui.Rect { x: 4.0, y: 4.0, w: 60.0, h: h - 8.0 },
+                ui.Rect { x: 66.0, y: 4.0, w: 36.0, h: h - 8.0 },
+                ui.Rect { x: 104.0, y: 4.0, w: 40.0, h: half },
+                ui.Rect { x: 104.0, y: half + 6.0, w: 22.0, h: half },
+                ui.Rect { x: 128.0, y: half + 6.0, w: 16.0, h: half }
+            ]
+            for k in 0..5u64 {
+                let _ = v.paint_rect(ui.PaintRect { at: tiles[k], fill: preview.palette(k), radius: 2.0 })
+            }
+        }
+        v.row("name", ui.Box { h: .Fixed(21.0), pad: ui.Insets.xy(3.0, 0.0), align: .Center }) { mut v =>
+            label(mut v, "title", name, 13.0, ui.FACE_MEDIUM, if chosen { c.selected } else { c.title })
+            v.space()
+            if chosen { icon(mut v, s, "check", .Check, color(c.accent)) }
+        }
+    }
+    v.on_click(.SetTheme(theme))
+    v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
+}
+
+pub fn settings_view(mut v: ui.View<Msg>, s: State) {
+    let c = s.colors
+    let compact = v.height() < 480.0
+    v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let style = surface(mut v, s)
+        v.col("settings", ui.Box {
+            w: .Fixed(560.0), gap: if compact { 9.0 } else { 14.0 }
+            pad: ui.Insets.xy(24.0, if compact { 14.0 } else { 20.0 }), style
+        }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .Dismiss)
+            v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
+            v.key(.Char(','), ui.Mods { cmd: true }, .Dismiss)
+            zoom_keys(mut v)
+            v.row("top", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
+                label(mut v, "title", "Settings", 21.0, ui.FACE_BOLD, c.title)
+                v.space()
+                tool(mut v, s, "close", "Close settings", .Close, true, .Dismiss)
+            }
+            zoom_controls(mut v, s)
+            rule(mut v, s, "edge")
+            v.row("themes", ui.Box { align: .Center }) { mut v =>
+                label(mut v, "heading", "Theme", 14.0, ui.FACE_SEMIBOLD, c.title)
+                v.space()
+                label(mut v, "current", s.prefs.theme.name(), 12.5, ui.FACE_MEDIUM, c.muted)
+            }
+            v.col("grid", ui.Box { gap: 10.0 }) { mut v =>
+                for row in 0..3u64 {
+                    v.row_at("row", row, ui.Box { gap: 10.0 }) { mut v =>
+                        for col in 0..3u64 { choice(mut v, s, row * 3 + col, compact) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn toast_view(mut v: ui.View<Msg>, s: State) {
+    if s.toast.is_empty() { return }
+    let c = s.colors
+    let st = v.style(ui.Style {
+        overlay: true, bg: .Some(color(c.surface)), border: .Some(color(c.outline)), border_w: 1.0
+        radius: 20.0, shadow_blur: 14.0, shadow_alpha: 0.35, shadow_dy: 3.0
+        fade_enter: true, enter_dy: 5.0, transition: .Curve(ui.motion.SWIFT.enter)
+    })
+    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(0.0, 54.0) }) { mut v =>
+        v.decorative()
+        v.row("pill", ui.Box {
+            w: .Hug, h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(17.0, 0.0), style: st
+        }) { mut v =>
+            label(mut v, "text", s.toast, 13.0, ui.FACE_SEMIBOLD, c.title)
+        }
+    }
+}
+
+test "appearance saves each theme and zoom and tolerates a malformed settings file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-settings")?
+        defer tmp.close_quiet()
+        let folder = std.path.join(tmp.path(), "preferences")
+        assert Preferences.read(folder) == Preferences {}
+        for theme in THEMES {
+            let prefs = Preferences { theme, zoom: 130 }
+            assert prefs.save(folder) && Preferences.read(folder) == prefs
+        }
+        let path = std.path.join(folder, "settings")
+        std.sys.write_text(path, "theme=Unknown\nzoom=1600\n")?
+        assert Preferences.read(folder) == Preferences {}
+        std.sys.write_text(path, "junk\r\ntheme=Blood\r\nzoom=75\r\n")?
+        assert Preferences.read(folder) == Preferences { theme: .Blood, zoom: 75 }
+        std.sys.write_text(path, "zoom=-10\ntheme=Paper\n")?
+        assert Preferences.read(folder) == Preferences { theme: .Paper }
+        assert !Preferences {}.save("")
+    }
+}
+
+test "appearance zoom is bounded and changing themes keeps the user's place" {
+    provide { std.sys.Host, Win32 } {
+        let s = State {
+            tree: Tree { root: "/" }, target: "/", pending: false
+            query: "report", filtering: true, page: 2, selected: 7
+        }
+        zoom(mut s, 1)
+        assert s.prefs.zoom == 110 && s.toast.contains("110%")
+        let first = s.toast_id
+        for _ in 0..10u64 { zoom(mut s, 1) }
+        assert s.prefs.zoom == MAX_ZOOM && s.toast_id > first && s.toast.contains("Maximum")
+        for _ in 0..12u64 { zoom(mut s, -1) }
+        assert s.prefs.zoom == MIN_ZOOM && s.toast.contains("Minimum")
+        zoom(mut s, 1)
+        assert s.prefs.zoom == 80
+        zoom(mut s, 0)
+        assert s.prefs.zoom == 100
+        s.popup = .Settings
+        popup_action(mut s, .SetTheme(.Sakura))
+        popup_action(mut s, .Escape)
+        assert s.prefs.theme == .Sakura && s.popup is .Closed
+        assert s.query == "report" && s.filtering && s.page == 2 && s.selected == 7 && !s.pending
+    }
+}

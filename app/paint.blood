@@ -1,30 +1,6 @@
 namespace blooddisk
 
-pub const BG: u32 = 0x121319
-pub const BAR: u32 = 0x191b22
-pub const PANEL: u32 = 0x1b1d25
-pub const LINE: u32 = 0x30333e
-pub const ACTIVE: u32 = 0x313440
-pub const HOVER: u32 = 0x282b36
-pub const WHITE: u32 = 0xf6f7fb
-pub const INK: u32 = 0xd7d9e3
-pub const MUTED: u32 = 0x999eaf
-pub const DIM: u32 = 0x777e91
-pub const ACCENT: u32 = 0xff586c
-pub const WARNING: u32 = 0xffc482
-pub const SUCCESS: u32 = 0x60ceaa
-pub const DISABLED: u32 = 0x555a6a
-
 pub fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
-
-pub fn palette(rank: u64) -> ui.Color {
-    if rank == REST { return color(0x69728a) }
-    let hues: [u32; 12] = [
-        0x6877fa, 0x18b49c, 0xed5875, 0xb46aeb, 0xee974c, 0x349cdd,
-        0xdb62b2, 0x6ab163, 0xdc7959, 0x8e88dc, 0x38b0c1, 0xb79a54
-    ]
-    color(hues[rank % 12])
-}
 
 pub fn fill(mut v: ui.View<Msg>, rgb: u32, radius: f32) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(color(rgb)), radius })
@@ -110,20 +86,20 @@ pub fn clipped(mut v: ui.View<Msg>, key: str, text: str, width: f32, pt: f32, fa
     draw_label(mut v, key, line, font, rgb)
 }
 
-pub fn panel_style(mut v: ui.View<Msg>, radius: f32) -> ui.StyleId {
+pub fn panel_style(mut v: ui.View<Msg>, s: State, radius: f32) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(color(PANEL)), clip_children: true, radius
-        border_w: 1.0, border: .Some(color(LINE))
+        bg: .Some(color(s.colors.panel)), clip_children: true, radius
+        border_w: 1.0, border: .Some(color(s.colors.line))
     })
 }
 
-pub fn rule(mut v: ui.View<Msg>, key: str) {
-    let st = fill(mut v, LINE, 0.0)
+pub fn rule(mut v: ui.View<Msg>, s: State, key: str) {
+    let st = fill(mut v, s.colors.line, 0.0)
     v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
 }
 
-pub fn divider(mut v: ui.View<Msg>, key: str, height: f32) {
-    let st = fill(mut v, LINE, 0.0)
+pub fn divider(mut v: ui.View<Msg>, s: State, key: str, height: f32) {
+    let st = fill(mut v, s.colors.line, 0.0)
     v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(height), style: st })
 }
 

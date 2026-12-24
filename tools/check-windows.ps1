@@ -8,6 +8,7 @@ if ((Get-Content "$zip.sha256") -ne "$((Get-FileHash $zip).Hash)  $name.zip") {
 }
 $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
 $profilePath = $env:USERPROFILE
+$configPath = $env:APPDATA
 Push-Location $work
 try {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
@@ -52,12 +53,18 @@ try {
     }
     # Only the disposable tree appears in the review images.
     $env:USERPROFILE = $root
+    $env:APPDATA = Join-Path $work 'Preferences'
     [IO.File]::WriteAllBytes((Join-Path $folder 'image.png'), [byte[]]::new(32768))
     [IO.File]::WriteAllBytes((Join-Path $root 'audio.wav'), [byte[]]::new(12288))
-    foreach ($view in 'picker','map') {
+    foreach ($view in 'picker','map','light') {
         $png = Join-Path $work "$view.png"
         $options = @('--headless-render', $png, '--frames', '2')
-        if ($view -eq 'map') { $options += $root }
+        if ($view -eq 'light') {
+            $config = Join-Path $env:APPDATA 'blooddisk'
+            [IO.Directory]::CreateDirectory($config) | Out-Null
+            [IO.File]::WriteAllText((Join-Path $config 'settings'), "theme=Paper`nzoom=130`n")
+        }
+        if ($view -ne 'picker') { $options += $root }
         & $Exe @options | Out-Host
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $png) -or
             [Convert]::ToHexString([IO.File]::ReadAllBytes($png)[0..7]) -ne '89504E470D0A1A0A') {
@@ -80,6 +87,7 @@ try {
     & "$PSScriptRoot\check-windows-dialog.ps1" -Exe $Exe
 } finally {
     $env:USERPROFILE = $profilePath
+    $env:APPDATA = $configPath
     Pop-Location
     Remove-Item -LiteralPath $work -Recurse -Force
 }

@@ -77,6 +77,8 @@ jobs:
           retention-days: 2
       - name: Test Windows drives and file actions
         run: blood test app -k "Windows NTFS" --show-output
+      - name: Test zoom and saved themes
+        run: blood test app -k "appearance" --show-output
       - name: Test NTFS decoding and tree assembly
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror tools/ntfs/records.c -o records.exe

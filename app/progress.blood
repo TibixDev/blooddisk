@@ -57,9 +57,9 @@ test "progress distinguishes an entire disk, an open tree and a repeat scan" {
 }
 
 // A single layout primitive for scan progress and capacity gauges.
-priv fn track(mut v: ui.View<Msg>, width: f32, height: f32, fraction: f32, tint: u32, animate: bool) {
+priv fn track(mut v: ui.View<Msg>, s: State, width: f32, height: f32, fraction: f32, tint: u32, animate: bool) {
     let radius = height / 2.0
-    let bg = fill(mut v, 0x343744, radius)
+    let bg = fill(mut v, s.colors.track, radius)
     let front = fill(mut v, tint, radius)
     v.row("track", ui.Box { w: .Fixed(width), h: .Fixed(height), style: bg }) { mut v =>
         if fraction > 0.0 {
@@ -72,11 +72,11 @@ priv fn track(mut v: ui.View<Msg>, width: f32, height: f32, fraction: f32, tint:
     }
 }
 
-pub fn capacity_bar(mut v: ui.View<Msg>, width: f32, space: Capacity) {
+pub fn capacity_bar(mut v: ui.View<Msg>, s: State, width: f32, space: Capacity) {
     if space.total == 0 { return }
     let fraction = 1.0 - space.available.to_f32() / space.total.to_f32()
-    let tint: u32 = if fraction >= 0.9 { 0xffb16f } else { 0x7886ff }
-    track(mut v, width, 4.0, fraction, tint, true)
+    let tint: u32 = if fraction >= 0.9 { s.colors.full } else { s.colors.capacity }
+    track(mut v, s, width, 4.0, fraction, tint, true)
 }
 
 pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
@@ -89,34 +89,34 @@ pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
     }
     v.col("scan", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
         logo(mut v, s, 62.0)
-        label(mut v, "title", title, 24.0, ui.FACE_SEMIBOLD, WHITE)
-        path_label(mut v, "path", display_text(s.target), w, 14.0, MUTED)
+        label(mut v, "title", title, 24.0, ui.FACE_SEMIBOLD, s.colors.title)
+        path_label(mut v, "path", display_text(s.target), w, 14.0, s.colors.muted)
         v.spacer("space", .Fixed(1.0), .Fixed(5.0))
         if s.deleting() {
             let count = "${grouped(p.items)} of ${grouped(p.prior_items)} deleted"
-            label(mut v, "count", count, 14.0, ui.FACE_MEDIUM, INK)
-            track(mut v, w, 8.0, p.fraction().to_f32(), ACCENT, false)
-            label(mut v, "note", "Stopping won’t restore deleted items.", 13.0, ui.FACE_MEDIUM, MUTED)
+            label(mut v, "count", count, 14.0, ui.FACE_MEDIUM, s.colors.ink)
+            track(mut v, s, w, 8.0, p.fraction().to_f32(), s.colors.accent, false)
+            label(mut v, "note", "Stopping won’t restore deleted items.", 13.0, ui.FACE_MEDIUM, s.colors.muted)
             return
         }
         if s.removal.is_none() {
             v.row("measure", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
                 let measure = if p.records_total > 0 { "Master file table" } else { format_size(p.disk) }
-                label(mut v, "bytes", measure, 16.0, ui.FACE_SEMIBOLD, WHITE)
+                label(mut v, "bytes", measure, 16.0, ui.FACE_SEMIBOLD, s.colors.title)
                 v.space()
                 let count = if p.items == 1 { "1 item found" } else { "${grouped(p.items)} items found" }
-                label(mut v, "items", count, 13.0, ui.FACE_MEDIUM, INK)
+                label(mut v, "items", count, 13.0, ui.FACE_MEDIUM, s.colors.ink)
             }
         }
         let fraction = p.fraction().to_f32()
         if fraction > 0.0 {
-            track(mut v, w, 8.0, fraction, ACCENT, false)
+            track(mut v, s, w, 8.0, fraction, s.colors.accent, false)
         } else {
             // Animate a travelling segment until the first folder is read.
             let phase = (p.tick % 60).to_f32() / 30.0
             let pos = if phase <= 1.0 { phase } else { 2.0 - phase }
-            let bg = fill(mut v, 0x343744, 4.0)
-            let fg = fill(mut v, ACCENT, 4.0)
+            let bg = fill(mut v, s.colors.track, 4.0)
+            let fg = fill(mut v, s.colors.accent, 4.0)
             v.row("track", ui.Box { w: .Fixed(w), h: .Fixed(8.0), style: bg }) { mut v =>
                 v.spacer("offset", .Fixed(w * 0.82 * pos), .Fixed(8.0))
                 v.rect("pulse", ui.Box { w: .Fixed(w * 0.18), h: .Fixed(8.0), style: fg })
@@ -124,10 +124,10 @@ pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
         }
         if s.removal.is_some() { return }
         v.row("legend", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
-            label(mut v, "caption", p.caption(), 13.0, ui.FACE_MEDIUM, MUTED)
+            label(mut v, "caption", p.caption(), 13.0, ui.FACE_MEDIUM, s.colors.muted)
             v.space()
             if p.records_total > 0 || p.prior_items > 0 || p.used > 0 {
-                label(mut v, "pct", "Est. ${(fraction * 100.0).to_u64()}%", 13.0, ui.FACE_MEDIUM, INK)
+                label(mut v, "pct", "Est. ${(fraction * 100.0).to_u64()}%", 13.0, ui.FACE_MEDIUM, s.colors.ink)
             }
         }
     }

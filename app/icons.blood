@@ -22,6 +22,7 @@ priv fn upload(mut win: ui.Window, mut art: Art, kind: Icon, colors: [ui.Color])
         svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return
     }
     for ink in colors {
+        if (art.sprites.any { entry => entry.kind == kind && entry.ink == ink }) { continue }
         let r = ui.linear_to_srgb_u8(ink.r)
         let g = ui.linear_to_srgb_u8(ink.g)
         let b = ui.linear_to_srgb_u8(ink.b)
@@ -37,16 +38,21 @@ priv fn upload(mut win: ui.Window, mut art: Art, kind: Icon, colors: [ui.Color])
     }
 }
 
-pub fn load_icons(mut win: ui.Window, mut art: Art) needs { ui.WindowHost } {
+pub fn load_icons(mut win: ui.Window, mut art: Art, c: Colors) needs { ui.WindowHost } {
+    for sprite in art.sprites { win.release_image(sprite.image) }
+    art.sprites.clear()
+    win.release_image(art.logo)
     let logo = svg.render(icon_svg(art.mark), 68, 68) catch {
         svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return
     }
     art.logo = win.upload_image(logo.pixels, 68, 68)
-    let fg = color(INK)
-    let muted = color(MUTED)
-    let white = color(WHITE)
-    let disabled = color(DISABLED)
-    let coral = color(ACCENT)
+    let fg = color(c.ink)
+    let muted = color(c.muted)
+    let white = color(c.title)
+    let disabled = color(c.disabled)
+    let accent = color(c.accent)
+    let danger = color(c.danger)
+    let button = color(BUTTON_TEXT)
     upload(mut win, mut art, .Back, [fg, disabled, white])
     upload(mut win, mut art, .Up, [fg, disabled])
     upload(mut win, mut art, .Refresh, [fg, white])
@@ -57,23 +63,27 @@ pub fn load_icons(mut win: ui.Window, mut art: Art) needs { ui.WindowHost } {
     upload(mut win, mut art, .Map, [muted])
     upload(mut win, mut art, .Layers, [fg, muted])
     upload(mut win, mut art, .Browse, [white, muted])
-    upload(mut win, mut art, .Pick, [white])
-    upload(mut win, mut art, .Scan, [white])
-    if std.os.windows() { upload(mut win, mut art, .Shield, [white]) }
+    upload(mut win, mut art, .Pick, [button])
+    upload(mut win, mut art, .Scan, [white, button])
+    if std.os.windows() { upload(mut win, mut art, .Shield, [button]) }
     let places: Vec<Icon> = [.Disk, .Home, .Monitor, .Usb, .Tree, .Download]
-    for k in places { upload(mut win, mut art, k, [muted, fg, coral]) }
+    for k in places { upload(mut win, mut art, k, [muted, fg, accent]) }
     let tones: Vec<ui.Color> = [muted]
-    for i in 0..12u64 { tones.push(palette(i)) }
+    for i in 0..12u64 { tones.push(c.palette(i)) }
     upload(mut win, mut art, .Folder, tones)
     upload(mut win, mut art, .File, tones)
     upload(mut win, mut art, .Link, tones)
-    upload(mut win, mut art, .Arrow, [fg, disabled, white, muted, color(DIM), color(WARNING)])
-    upload(mut win, mut art, .Down, [white, muted, color(WARNING)])
+    upload(mut win, mut art, .Arrow, [fg, disabled, white, muted, color(c.dim), color(c.warning)])
+    upload(mut win, mut art, .Down, [white, muted, color(c.warning)])
     upload(mut win, mut art, .Open, [fg])
     upload(mut win, mut art, .Copy, [fg])
-    upload(mut win, mut art, .Trash, [fg, white, coral])
-    upload(mut win, mut art, .Shredder, [white, coral])
-    upload(mut win, mut art, .Clock, [color(SUCCESS)])
+    upload(mut win, mut art, .Trash, [fg, white, button, danger])
+    upload(mut win, mut art, .Shredder, [white, button, danger])
+    for glyph in [Icon.Settings, Icon.Minus, Icon.Plus, Icon.Reset] {
+        upload(mut win, mut art, glyph, [fg, disabled])
+    }
+    upload(mut win, mut art, .Check, [accent])
+    upload(mut win, mut art, .Clock, [color(c.success)])
 }
 
 pub fn icon(mut v: ui.View<Msg>, s: State, key: str, kind: Icon, ink: ui.Color) {

@@ -22,6 +22,24 @@ It does not mount disks.
 Btrfs subvolumes on the same device share a capacity gauge.
 You can select each subvolume separately.
 
+## Change the interface
+
+Select the gear in the toolbar or press **Ctrl+,** to open **Settings**.
+Choose a theme to see its colors immediately. **Midnight** is the default.
+**Paper** and **Sakura** use light backgrounds. **High contrast** uses black, white and yellow.
+
+Use the minus and plus buttons to change the size of the whole interface from 75% to 160%.
+The reset button restores 100%. Press **Esc** to close the panel.
+BloodDisk saves your theme and interface size for the next session.
+
+## Scans on hard disks
+
+BloodDisk selects the scan method automatically.
+On a hard disk, it groups folder reads by file ID to reduce head movement.
+On Linux, it also groups file information requests in large folders.
+If Linux serves the reads from memory, BloodDisk can use all scan workers again.
+On Windows, a full [MFT scan](windows.md#fast-ntfs-scans) still takes priority.
+
 ## Scan progress
 
 The progress bar shows an estimate.
@@ -145,6 +163,10 @@ To include changes in other folders, press **F5**.
 
 | Key | Action |
 | --- | --- |
+| **Ctrl+,** | Open or close Settings. |
+| **Ctrl++** or **Ctrl+=** | Increase the interface size. |
+| **Ctrl+−** | Decrease the interface size. |
+| **Ctrl+0** | Reset the interface size to 100%. |
 | **Ctrl+O** | Select a new location. |
 | **Ctrl+H** | Show or hide hidden folders in the location list. |
 | **Enter** | Start a scan from the location list. |

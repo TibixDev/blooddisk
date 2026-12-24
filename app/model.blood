@@ -16,6 +16,11 @@ pub struct Item {
 
 pub struct State {
     pub art: Art = Art {}
+    pub colors: Colors = Colors {}
+    pub prefs: Preferences = Preferences {}
+    pub config: str = ""
+    pub toast: str = ""
+    pub toast_id: u64 = 0
     pub tree: Tree
     pub target: str
     pub pending: bool = true

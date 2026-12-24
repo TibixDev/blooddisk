@@ -32,3 +32,25 @@
                  } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
                      ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = x11_pointer_mods(s, bp->state),
                                                   .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
+--- a/linux/shell_linux.c
++++ b/linux/shell_linux.c
+@@ -2236,10 +2236,17 @@
+     if (scale_milli > 1600uLL) scale_milli = 1600uLL;
+     float next_ui = (float)scale_milli / 1000.0f;
+     if (fabsf(next_ui - ui_scale_of(s)) < 0.0005f) return 1u;
++    // Zoom the contents in place. Keep monitor DPI independent and only
++    // request a larger window when the layout reaches its minimum size.
++    float ratio = ui_scale_of(s) / next_ui;
++    float w = roundf(s->w_pt * ratio), h = roundf(s->h_pt * ratio);
++    uint32_t nw = (uint32_t)fminf(16384.0f, fmaxf(w, ceilf(s->min_w_pt)));
++    uint32_t nh = (uint32_t)fminf(16384.0f, fmaxf(h, ceilf(s->min_h_pt)));
+     s->ui_scale = next_ui;
+     sync_wayland_min_size(s);
+     sync_x11_min_size(s);
+-    configure_x11_window_size(s);
+-    resize_gpu_for_shell(s);
++    if (nw == s->w_pt && nh == s->h_pt) resize_gpu_for_shell(s);
++    else set_size(s, nw, nh);
++    if (nw > w || nh > h) configure_x11_window_size(s);
+     return 1u;
+ }

@@ -1,0 +1,154 @@
+namespace blooddisk
+
+@derive(Copy, Eq)
+pub enum Theme { Midnight, Blood, Lagoon, Orchid, Forest, Ember, Paper, Sakura, Contrast }
+
+pub const THEMES: [Theme; 9] = [
+    .Midnight, .Blood, .Lagoon, .Orchid, .Forest, .Ember, .Paper, .Sakura, .Contrast
+]
+
+pub fn Theme.name(t: Theme) -> str {
+    match t {
+        .Midnight => "Midnight"
+        .Blood => "Blood"
+        .Lagoon => "Lagoon"
+        .Orchid => "Orchid"
+        .Forest => "Forest"
+        .Ember => "Ember"
+        .Paper => "Paper"
+        .Sakura => "Sakura"
+        .Contrast => "High contrast"
+    }
+}
+
+// Store resolved colors in the view state. The original Midnight palette
+// is the default even before a window or a settings file exists.
+pub struct Colors {
+    pub bg: u32 = 0x121319
+    pub bar: u32 = 0x191b22
+    pub panel: u32 = 0x1b1d25
+    pub line: u32 = 0x30333e
+    pub active: u32 = 0x313440
+    pub hover: u32 = 0x282b36
+    pub title: u32 = 0xf6f7fb
+    pub ink: u32 = 0xd7d9e3
+    pub muted: u32 = 0x999eaf
+    pub dim: u32 = 0x777e91
+    pub disabled: u32 = 0x555a6a
+    pub accent: u32 = 0xff586c
+    pub primary: u32 = 0xd93651
+    pub primary_hover: u32 = 0xe5425c
+    pub primary_down: u32 = 0xca384d
+    pub secondary_hover: u32 = 0x404452
+    pub secondary_down: u32 = 0x272a33
+    pub selection: u32 = 0x39242f
+    pub selection_hover: u32 = 0x462936
+    pub selected: u32 = 0xff8595
+    pub surface: u32 = 0x22242e
+    pub outline: u32 = 0x424652
+    pub track: u32 = 0x343744
+    pub capacity: u32 = 0x7886ff
+    pub full: u32 = 0xffb16f
+    pub warning: u32 = 0xffc482
+    pub success: u32 = 0x60ceaa
+    pub danger: u32 = 0xff586c
+    pub danger_hover: u32 = 0x462936
+    pub other: u32 = 0x69728a
+    pub hues: [u32; 12] = [
+        0x6877fa, 0x18b49c, 0xed5875, 0xb46aeb, 0xee974c, 0x349cdd,
+        0xdb62b2, 0x6ab163, 0xdc7959, 0x8e88dc, 0x38b0c1, 0xb79a54
+    ]
+}
+
+pub const BUTTON_TEXT: u32 = 0xf6f7fb
+
+pub fn Colors.palette(c: Colors, rank: u64) -> ui.Color {
+    color(if rank == REST { c.other } else { c.hues[rank % 12] })
+}
+
+priv fn mix(a: u32, b: u32, weight: f32) -> u32 {
+    let c = color(a).mix_srgb(color(b), weight)
+    (ui.linear_to_srgb_u8(c.r).to_u32() << 16) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8) | ui.linear_to_srgb_u8(c.b).to_u32()
+}
+
+pub fn Theme.light(t: Theme) -> bool { t == .Paper || t == .Sakura }
+
+pub fn Theme.colors(t: Theme) -> Colors {
+    let c = match t {
+        .Midnight => return Colors {}
+        // Plum, warm white, rose and gold from the Blood language site.
+        .Blood => Colors {
+            bg: 0x100b12, bar: 0x1f111e, panel: 0x2a1626, title: 0xfff3ec, ink: 0xf1d5e3, muted: 0xc5b0ce
+            accent: 0xff93ae, primary: 0xc91838, warning: 0xffe6a3, success: 0x9ff0d0
+            hues: [0xff4258, 0xff93ae, 0xffcc66, 0xb18fe5, 0x58c8a9, 0xfe754f,
+                   0xdd5d92, 0x9ca6ef, 0xe7a26e, 0xc78bc7, 0x4ca3ba, 0xeb6174]
+        }
+        .Lagoon => Colors {
+            bg: 0x071923, bar: 0x0b2430, panel: 0x0e2b38, title: 0xe6fcff, ink: 0xc4e5ed, muted: 0x97bdca
+            accent: 0x5be2e4, primary: 0x00737e
+            hues: [0x00b8c5, 0x358afa, 0xffb14d, 0x64d7a1, 0x997beb, 0xec6c76,
+                   0x55afee, 0x84b760, 0x52d5ef, 0xfb936c, 0xc476b6, 0x33949d]
+        }
+        .Orchid => Colors {
+            bg: 0x171229, bar: 0x211c37, panel: 0x292142, title: 0xf9f4ff, ink: 0xe3d8fb, muted: 0xb8aacf
+            accent: 0xd5a3ff, primary: 0x8142c6
+            hues: [0x9762f5, 0xf078bd, 0x5ac1ea, 0xffa762, 0x5d83f1, 0x48cbab,
+                   0xcd7cfe, 0xf46588, 0x84a8f3, 0xb6b854, 0xa57dc8, 0x67a5bc]
+        }
+        .Forest => Colors {
+            bg: 0x0c1914, bar: 0x11251d, panel: 0x193027, title: 0xf1fbe8, ink: 0xd2e5d7, muted: 0xa6c0b1
+            accent: 0x9bdd89, primary: 0x357346
+            hues: [0x4db883, 0x9abb53, 0xe6ab4e, 0x379bba, 0xec7751, 0x70ccba,
+                   0x81a8df, 0xa587c5, 0xd97f9c, 0x96a654, 0x3f9186, 0xc8834d]
+        }
+        .Ember => Colors {
+            bg: 0x1e1411, bar: 0x291e19, panel: 0x32241e, title: 0xfff3df, ink: 0xeddace, muted: 0xc6aa98
+            accent: 0xffad63, primary: 0xb44415
+            hues: [0xf37738, 0xeeb644, 0xe25761, 0x459fa7, 0x98b450, 0xe98e83,
+                   0x668ee5, 0xc96a40, 0xe873a7, 0xb3905d, 0xa380d5, 0x59bd9a]
+        }
+        .Paper => Colors {
+            bg: 0xf2f4f8, bar: 0xffffff, panel: 0xffffff, title: 0x132339, ink: 0x30435c, muted: 0x51637a
+            accent: 0x2353b3, primary: 0x2457bc
+            hues: [0x3262ca, 0x007d78, 0xc04258, 0x8856b0, 0xb56121, 0x147bad,
+                   0xb23886, 0x528437, 0xbe5033, 0x6357b9, 0x008d9d, 0x98722f]
+        }
+        .Sakura => Colors {
+            bg: 0xfff2f4, bar: 0xfffaf9, panel: 0xfffcfb, title: 0x42192f, ink: 0x583549, muted: 0x80566a
+            accent: 0xa51c56, primary: 0xb32460
+            hues: [0xc83a71, 0x9963bc, 0x387a87, 0xd06642, 0x5c73c9, 0xb37e2c,
+                   0x318265, 0xc05c91, 0xbb3b4e, 0x8960a0, 0x578437, 0x3d83bc]
+        }
+        .Contrast => Colors {
+            bg: 0x000000, bar: 0x060606, panel: 0x0c0c0c, title: 0xffffff, ink: 0xffffff, muted: 0xe3e3e3
+            accent: 0xffdf00, primary: 0x1147af, warning: 0xffd200, success: 0x68ffaf, danger: 0xff8e99
+            hues: [0x2a89ff, 0xffdc00, 0xea4981, 0x00ddbd, 0xff8730, 0xc586ff,
+                   0x86d43c, 0x4ed6ff, 0xf24b3b, 0xbba0ff, 0xf5a185, 0x9bc7ff]
+        }
+    }
+    if t.light() {
+        c.warning = 0x97500d
+        c.success = 0x006947
+        c.danger = 0xb2203b
+    }
+    c.line = mix(c.panel, c.title, if t == .Contrast { 0.62 } else { 0.14 })
+    c.active = mix(c.panel, c.title, 0.14)
+    c.hover = mix(c.panel, c.title, 0.08)
+    c.dim = mix(c.muted, c.panel, 0.18)
+    c.disabled = mix(c.muted, c.panel, 0.5)
+    c.primary_hover = mix(c.primary, 0xffffff, 0.07)
+    c.primary_down = mix(c.primary, 0x000000, 0.13)
+    c.secondary_hover = mix(c.panel, c.title, 0.21)
+    c.secondary_down = c.hover
+    c.selection = mix(c.panel, c.accent, 0.12)
+    c.selection_hover = mix(c.panel, c.accent, 0.18)
+    c.selected = c.accent
+    c.surface = c.panel
+    c.outline = if t == .Contrast { c.title } else { mix(c.panel, c.title, 0.23) }
+    c.track = c.active
+    c.capacity = c.hues[0]
+    c.full = c.warning
+    c.danger_hover = mix(c.panel, c.danger, 0.13)
+    c.other = c.dim
+    move c
+}

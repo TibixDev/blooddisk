@@ -77,7 +77,7 @@ priv fn tile(mut v: ui.View<Msg>, s: State, items: Vec<Item>, at: u64, box: Plot
     let primary = box.group == REST
     let parent = if primary { s.folder } else { s.tiles[box.group].id }
     let id = x.id
-    let base = if primary { palette(x.rank) } else { palette(s.tiles[box.group].rank) }
+    let base = if primary { s.colors.palette(x.rank) } else { s.colors.palette(s.tiles[box.group].rank) }
     let edge = box.pad
     let w = box.w - edge.left - edge.right
     let h = box.h - edge.top - edge.bottom
@@ -91,8 +91,8 @@ priv fn tile(mut v: ui.View<Msg>, s: State, items: Vec<Item>, at: u64, box: Plot
     let hot = v.is_hovered(v.id_at("tile", at))
     let linked = if primary { box.highlight is .Some(target) && target == id }
         else { hovered is .Entry(row) && row == id }
-    let background = base.mix_srgb(color(BG), shade)
-    if hot || linked { background = background.mix_srgb(color(WHITE), 0.10) }
+    let background = base.mix_srgb(color(s.colors.bg), shade)
+    if hot || linked { background = background.mix_srgb(color(s.colors.title), 0.10) }
     if caption { background = caption_background(background) }
     if hot {
         hovered = if id == REST { .Other { parent, bytes: x.bytes } } else { .Entry(id) }
@@ -104,7 +104,7 @@ priv fn tile(mut v: ui.View<Msg>, s: State, items: Vec<Item>, at: u64, box: Plot
         let _ = v.paint_rect(ui.PaintRect {
             at: ui.Rect { x: edge.left, y: edge.top, w, h }
             fill: background
-            border_w: if selected { 2.0 } else if linked { 1.0 } else { 0.0 }, border_color: color(WHITE)
+            border_w: if selected { 2.0 } else if linked { 1.0 } else { 0.0 }, border_color: color(s.colors.title)
             radius: if primary { 7.0 } else { 3.5 }
         })
         if caption {
@@ -180,11 +180,11 @@ priv fn highlighted_tile(s: State, hovered: Hover) -> Option<u64> {
 
 pub fn treemap(mut v: ui.View<Msg>, s: State, w: f32, h: f32, mut hovered: Hover) {
     if s.tiles.is_empty() {
-        let panel = fill(mut v, PANEL, 8.0)
+        let panel = fill(mut v, s.colors.panel, 8.0)
         v.col("empty", ui.Box { h: .Fill, style: panel, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-            icon(mut v, s, "folder", .Folder, color(MUTED))
+            icon(mut v, s, "folder", .Folder, color(s.colors.muted))
             let msg = if s.rows().is_empty() && s.query.is_empty() && !s.largest { "No items to display" } else { "No space used in this view" }
-            label(mut v, "empty", msg, 14.0, ui.FACE_MEDIUM, MUTED)
+            label(mut v, "empty", msg, 14.0, ui.FACE_MEDIUM, s.colors.muted)
         }
     } else {
         let highlight = highlighted_tile(s, hovered)

@@ -16,8 +16,8 @@ try {
     $process.Refresh()
     $window = $process.MainWindowHandle
     if ($window -eq [IntPtr]::Zero) { throw 'Missing BloodDisk window' }
-    Write-Output 'Opening Browse with Tab and Space'
-    foreach ($key in 9,32) { # Tab, Space
+    Write-Output 'Tab past Settings and open Browse'
+    foreach ($key in 9,9,32) { # Tab, Tab, Space
         [void][BloodDiskTest.Window]::PostMessageW($window, 0x100, $key, 1)
         [void][BloodDiskTest.Window]::PostMessageW($window, 0x101, $key, 1)
     }
