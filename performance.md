@@ -1,20 +1,24 @@
-# Performance
+# Performance on a 1 TB drive
 
 [BloodDisk](README.md) · [User guide](docs/guide.md) · [Build guide](docs/build.md)
+
+Each application scanned the entire ext4 volume on a 1 TB NVMe drive.
+The drive held 4.3 million items. Linux reported 884 GB in use and 49 GB available to the test account.
 
 ## Time to the first map
 
 This test measured the time from application launch to the first visible map.
 It included startup, the scan and the initial display.
 
-| Folder | BloodDisk | KDE Filelight 26.12.0 | QDirStat 2.0 |
+| Application | Median | Fastest run | Slowest run |
 | --- | ---: | ---: | ---: |
-| [`/usr/share/icons`](docs/treemap.png) | **178 ms** | 523 ms | 680 ms |
-| [`/usr/share`](docs/blooddisk.png) | **205 ms** | 566 ms | 6,503 ms |
+| BloodDisk 0.2.0 | **2.22 s** | 2.19 s | 2.27 s |
+| KDE Filelight 26.12.0 | 4.25 s | 4.09 s | 4.30 s |
+| QDirStat 2.0 | 21.82 s | 21.51 s | 22.10 s |
 
-Each time is the median of six runs with a warm file system cache.
-On this system, QDirStat took 3.8 times as long as BloodDisk to show the first map of `/usr/share/icons`.
-For `/usr/share`, it took 31.7 times as long.
+Each application ran six times with a warm file system cache.
+On this system, Filelight took 1.9 times as long as BloodDisk to display the first map.
+QDirStat took 9.8 times as long.
 
 The applications differ in how they count items and how much detail they show.
 QDirStat draws more individual tiles than BloodDisk. Filelight draws a radial map.
@@ -24,14 +28,11 @@ The scan time in the BloodDisk status bar excludes startup and drawing.
 <details>
 <summary>All six runs in milliseconds</summary>
 
-| Folder | Application | 1 | 2 | 3 | 4 | 5 | 6 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `/usr/share/icons` | BloodDisk | 175 | 175 | 180 | 190 | 180 | 175 |
-| | Filelight | 526 | 496 | 520 | 550 | 525 | 511 |
-| | QDirStat | 670 | 665 | 700 | 675 | 685 | 756 |
-| `/usr/share` | BloodDisk | 215 | 201 | 200 | 205 | 205 | 205 |
-| | Filelight | 551 | 585 | 561 | 575 | 570 | 515 |
-| | QDirStat | 6375 | 6540 | 6585 | 6410 | 6500 | 6505 |
+| Application | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BloodDisk | 2,272 | 2,229 | 2,201 | 2,254 | 2,194 | 2,210 |
+| Filelight | 4,090 | 4,240 | 4,296 | 4,265 | 4,150 | 4,282 |
+| QDirStat | 21,625 | 21,510 | 21,842 | 21,795 | 21,896 | 22,096 |
 
 The table shows each time to the nearest millisecond. The median uses the original measurements.
 
@@ -40,12 +41,13 @@ The table shows each time to the nearest millisecond. The median uses the origin
 ## Test conditions
 
 - **System** — AMD Ryzen 5 5600, Bazzite 45, x86-64.
+- **Storage** — One NVMe drive with a capacity of 1,000,204,886,016 bytes. GNU `df` reported 95% use.
 - **Display** — A private Xvfb display with software rendering at 1700 × 1060 pixels.
 - **Applications** — BloodDisk built with `make` and Blood 0.0.22, and the native Filelight and QDirStat packages. Each application used its default settings.
 
-For each folder, the test ran each application once to warm the cache.
-The next six rounds used all six possible application orders.
-Each run started a new process with the folder path as its argument.
+Before the measurements, each application scanned the volume to warm the cache.
+The six rounds used all six possible application orders.
+Each run started a new process with the mount point as its argument.
 Only one application ran at a time.
 
 The test checked a 16 × 16 pixel area inside each map every 5 ms.
@@ -61,7 +63,7 @@ Each window opened at the top left of the display.
 | --- | ---: | ---: | ---: |
 | BloodDisk | 1240 × 800 | 90 | 343 |
 | Filelight | 720 × 540 | 554 | 251 |
-| QDirStat | 1157 × 650 | 44 | 470 |
+| QDirStat | 1157 × 650 | 933 | 488 |
 
 The test counted pixels with a difference of at least 45 between the highest and lowest 8-bit RGB values.
 It recorded the first sample with at least 192 such pixels out of 256.
@@ -75,23 +77,30 @@ The first scan after a restart can take longer.
 
 ## Scan results
 
-BloodDisk and GNU `du` 9.11 reported the same byte totals for both folders.
+BloodDisk counted 4,302,539 items. It read file metadata to calculate sizes.
+It did not read the contents of each file.
+BloodDisk and GNU `du` 9.11 reported the same byte totals.
 
-| Folder | Files | Subfolders | Symbolic links | Bytes on disk | Apparent bytes |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `/usr/share/icons` | 37,632 | 1,449 | 33,029 | 473,673,728 | 229,180,604 |
-| `/usr/share` | 143,089 | 13,068 | 41,490 | 5,114,347,520 | 4,520,748,273 |
+| Measurement | Result |
+| --- | ---: |
+| Files | 3,860,073 |
+| Subfolders | 409,571 |
+| Symbolic links | 32,895 |
+| Additional hard links | 121,980 |
+| Bytes on disk | 884,554,665,984 |
+| Apparent bytes | 881,889,354,496 |
 
-The test account could read all of `/usr/share/icons`.
-It could not read the contents of `/usr/share/empty.sshd`.
-The totals for `/usr/share` exclude those contents.
+The file count includes additional hard links. BloodDisk counts the space for each file only once.
+The test account could not read two folders. The totals exclude their contents.
+The `df` figures describe the file system. The scan totals describe the entries that the account could reach.
 
-To check the totals on your system, use the same path for all three commands.
+To check the totals on your system, replace `/mnt/data` with the mount point of your drive.
 
 ```sh
-./blooddisk --scan /usr/share/icons
-du -sx -B1 /usr/share/icons
-du -sbx /usr/share/icons
+volume=/mnt/data
+./blooddisk --scan "$volume"
+du -sx -B1 "$volume"
+du -sbx "$volume"
 ```
 
 Compare [`disk` and `apparent`](docs/guide.md#command-line) with the first and second `du` results, respectively.

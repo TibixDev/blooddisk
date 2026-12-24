@@ -5,6 +5,8 @@
 ## Requirements
 
 BloodDisk runs on x86-64 Linux. The desktop application uses Wayland or X11 and a Vulkan driver.
+The [Linux download](https://github.com/TibixDev/blooddisk/releases/latest) requires glibc 2.38 or later and the runtime libraries below.
+You only need the compiler and build tools to build from source.
 
 | Component | Requirements |
 | --- | --- |
