@@ -1,0 +1,46 @@
+--- a/win/shell_win.c
++++ b/win/shell_win.c
+@@ -1229,7 +1229,16 @@
+             s->mouse_tracked = false;
+             return 0;
+ 
+-        // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
++        case WM_XBUTTONDOWN:
++            (void)push_event_shell(s, (HostEvent){
++                .kind = EV_KEY, .mods = UI_MOD_OPT,
++                .a = HIWORD(wp) == XBUTTON1 ? 0xF702 : 0xF703, .t_ns = mono_ns(),
++            });
++            return TRUE;
++        case WM_XBUTTONUP:
++            return TRUE;
++
++        case WM_RBUTTONDOWN:
+         case WM_LBUTTONDOWN: {
+             SetCapture(hwnd);
+             float es = effective_scale(s);
+@@ -1237,7 +1246,7 @@
+             double y_pt = (double)win_lparam_y(lp) / (double)es;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_DOWN,
+-                .mods = win_current_mods(),
++                .mods = win_current_mods() | (msg == WM_RBUTTONDOWN ? (1u << 16) : 0u),
+                 .a = clamp_fp16(x_pt),
+                 .b = clamp_fp16(y_pt),
+                 .t_ns = mono_ns(),
+@@ -1245,6 +1254,7 @@
+             return 0;
+         }
+ 
++        case WM_RBUTTONUP:
+         case WM_LBUTTONUP: {
+             if (GetCapture() == hwnd) ReleaseCapture();
+             float es = effective_scale(s);
+@@ -1252,7 +1262,7 @@
+             double y_pt = (double)win_lparam_y(lp) / (double)es;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_UP,
+-                .mods = win_current_mods(),
++                .mods = win_current_mods() | (msg == WM_RBUTTONUP ? (1u << 16) : 0u),
+                 .a = clamp_fp16(x_pt),
+                 .b = clamp_fp16(y_pt),
+                 .t_ns = mono_ns(),

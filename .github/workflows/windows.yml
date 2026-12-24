@@ -1,0 +1,47 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x86-64
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: generic
+      BLOOD_UI_FORCE_WARP: '1'
+    steps:
+      - name: Use LF for the locked UI sources and patches
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.22
+        working-directory: ${{ runner.temp }}
+        run: |
+          $archive = 'blood-0.0.22-windows-x86_64.zip'
+          curl.exe -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive" -o $archive
+          if ((Get-FileHash $archive).Hash -ne '52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff') {
+            throw 'Unexpected Blood archive checksum'
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $archive).Path, "$PWD\sdk")
+          "$PWD\sdk\bin" >> $env:GITHUB_PATH
+          clang.exe --version
+          lld-link.exe --version
+
+      - name: Stage native UI and icons
+        shell: bash
+        run: |
+          blood --version
+          ./tools/prepare
+          ./tools/pack-icons
+      - name: Check Windows target
+        run: blood check app

@@ -3,20 +3,14 @@
 # external-package build probes /usr/local, which is empty on stock Bazzite.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'This setup targets Linux x86-64.' >&2; exit 1; }
+case "$(uname -sm)" in
+    "Linux x86_64") platform=linux ;;
+    MINGW*" x86_64" | MSYS*" x86_64") platform=windows ;;
+    *) echo 'Use Linux x86-64 or Git Bash on Windows x86-64.' >&2; exit 1 ;;
+esac
 mkdir -p .deps
 stage=$(mktemp -d .deps/ui.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
-
-ver=v29.0.1.1
-zip=.deps/wgpu-$ver.zip
-digest=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
-if [[ ! -s $zip ]]; then
-    curl -fsSL --retry 3 "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/wgpu-linux-x86_64-release.zip" -o "$stage/wgpu.zip"
-    echo "$digest  $stage/wgpu.zip" | sha256sum --check
-    mv "$stage/wgpu.zip" "$zip"
-fi
-echo "$digest  $zip" | sha256sum --check
 
 (cd tools && "${BLOOD:-blood}" pkg fetch)
 # Read only package directories named by the lock. Parent 'ui' precedes 'ui.app'.
@@ -34,39 +28,14 @@ while read -r hash path; do
 done < <(awk -F'"' '/^      hash:/ { sub(/^blake3:/, "", $2); h=$2 } /^      path:/ { print h, $2 }' tools/package.lock)
 
 ui="$stage/pkg/ui"
-# Patch only the staged Blood 0.0.22 UI. Fail on mismatches when upgrading.
-git apply --directory="$ui" tools/linux-input.patch
+# Common runner changes, plus input handling for the active host.
 git apply --directory="$ui" tools/resize.patch
-native="$ui/native"
-unzip -qo "$zip" 'include/webgpu/*' 'lib/libwgpu_native.a' -d "$native"
-
-# Use distro headers or an installed Freedesktop SDK. Copy just these headers,
-# never the SDK's libc headers or libraries, and link against the host runtime.
-headers=(wayland-client.h xkbcommon/xkbcommon.h xcb/xcb.h xcb/randr.h fontconfig/fontconfig.h freetype2/ft2build.h harfbuzz/hb.h)
-inc=""
-for dir in "${BLOODDISK_INCLUDE:-/usr/include}" /var/lib/flatpak/runtime/org.freedesktop.Sdk/x86_64/*/active/files/include; do
-    [[ -d $dir ]] || continue
-    for header in "${headers[@]}"; do [[ -r $dir/$header ]] || continue 2; done
-    inc=$dir
-    [[ $dir != /usr/include && -z ${BLOODDISK_INCLUDE:-} ]] || break
-done
-if [[ -z $inc ]]; then
-    echo 'Missing Wayland, XCB (including RandR), xkbcommon, Fontconfig, FreeType or HarfBuzz development headers.' >&2
-    exit 1
+if [[ $platform == windows ]]; then
+    git apply --directory="$ui" tools/windows-input.patch
+else
+    git apply --directory="$ui" tools/linux-input.patch
+    ./tools/prepare-linux "$ui" "$stage"
 fi
-echo "Desktop headers from $inc"
-cp -RL "$inc"/{wayland-*.h,xcb,xkbcommon,fontconfig,freetype2,harfbuzz} "$native/include/"
-
-# Linker scripts avoid requiring unversioned .so symlinks in /usr/lib.
-for soname in wayland-client.so.0 xkbcommon.so.0 xcb.so.1 xcb-randr.so.0 freetype.so.6 harfbuzz.so.0 fontconfig.so.1 systemd.so.0; do
-    printf 'INPUT ( lib%s )\n' "$soname" > "$native/lib/lib${soname%.*}"
-done
-sed -i '
-    /linux: Link {/a\            lib_dirs: ["native/lib"]
-    s/"linux\/third_party", "mac"/"linux\/third_party", "mac", "native\/include", "native\/include\/harfbuzz", "native\/include\/freetype2"/
-    /-I\/usr\/include\/freetype2/c\            c_flags: ["-std=c23"]
-    /-L\/usr\/local\/lib/d
-' "$ui/package.blood"
 touch "$stage/pkg/.blooddisk-generated"
 if [[ -e pkg ]]; then
     [[ -f pkg/.blooddisk-generated && ! -L pkg ]] || { echo 'Refusing to overwrite an unrelated pkg directory.' >&2; exit 1; }
