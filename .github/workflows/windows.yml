@@ -7,9 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       benchmark:
-        description: Compare full NTFS scans with WizTree on disposable Windows runners
-        type: boolean
-        default: false
+        description: Compare full NTFS scans with WizTree
+        type: choice
+        options: [skip, system, virtual, both]
+        default: skip
       wiztree_first:
         description: Run WizTree first in the initial pair
         type: boolean
@@ -90,7 +91,7 @@ jobs:
           retention-days: 7
 
   benchmark:
-    if: github.event_name == 'workflow_dispatch' && inputs.benchmark
+    if: github.event_name == 'workflow_dispatch' && inputs.benchmark != 'skip'
     name: Measure ${{ matrix.drive }}
     needs: windows
     runs-on: windows-2025
@@ -98,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        drive: [system, virtual]
+        drive: ${{ fromJSON(inputs.benchmark == 'system' && '["system"]' || inputs.benchmark == 'virtual' && '["virtual"]' || '["system","virtual"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

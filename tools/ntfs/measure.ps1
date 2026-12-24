@@ -76,15 +76,16 @@ function Measure-Scan([string]$App,[int]$Round) {
                 }
             }
         } else {
-            if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $out) -or (Get-Item $out).Length -lt 100) {
-                throw 'No WizTree report'
+            $length = if (Test-Path -LiteralPath $out) { (Get-Item $out).Length } else { 0 }
+            if ($p.ExitCode -ne 0 -or $length -lt 100) {
+                throw "Invalid WizTree report in pair $Round (exit $($p.ExitCode), $length bytes, $($clock.ElapsedMilliseconds) ms)"
             }
             $header = Get-Content -LiteralPath $out -TotalCount 3
             if ($Round -eq 0) {
                 $values = ($header[-1] -replace '[^0-9.,]+',' ')
                 Write-Host "WizTree root values $values"
             }
-            Write-Host "CSV length=$((Get-Item $out).Length) firstSeen=$first"
+            Write-Host "CSV length=$length firstSeen=$first"
             Remove-Item -LiteralPath $out
         }
         Write-Host "RESULT drive=$Drive round=$Round app=$App ms=$($clock.ElapsedMilliseconds) peak=$peak"
