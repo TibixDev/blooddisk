@@ -1,16 +1,22 @@
 # Use only a fresh GitHub-hosted Windows VM. No raw file listings leave the VM.
+param([ValidateSet('Install','Create','Measure','GUI')][string]$Phase)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) { throw 'Expected an ephemeral hosted runner' }
-$work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
+if ($Phase -eq 'Install') {
+    $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
+    "BENCH_DIR=$($work.FullName)" >> $env:GITHUB_ENV
+} else { $work = Get-Item -LiteralPath $env:BENCH_DIR }
 Set-Location $work.FullName
 function Receive-Package($name, $url, $hash) {
-    curl.exe --retry 3 -fsSL $url -o $name
+    curl.exe --connect-timeout 12 --max-time 100 --retry 2 -fsSL $url -o $name
     if ($LASTEXITCODE -ne 0 -or (Get-FileHash $name).Hash -ne $hash) { throw "Checksum mismatch for $name" }
     if ($name.EndsWith('.zip')) { [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\$name", "$PWD\$name.files") }
 }
-Receive-Package 'bd.zip' 'https://github.com/TibixDev/blooddisk/releases/download/windows-preview-1/blooddisk-windows-x86_64.zip' '5d4e19ea3b8319c56bae1ee471074e57be9a7257985830cde81a087079e21374'
-Receive-Package 'wds.zip' 'https://github.com/windirstat/windirstat/releases/download/release/v2.9.3/WinDirStat.zip' 'c980fee14389eb3a160415b0a07361900f3630f232501884863fec40f369a4a4'
-Receive-Package 'wiz.zip' 'https://diskanalyzer.com/files/wiztree_4_35_portable.zip' 'b3bcbc0b30270eb3f18128ec79b2ec26366a0a850cfb7c278b1ad9b83642168e'
+if ($Phase -eq 'Install') {
+    Receive-Package 'bd.zip' 'https://github.com/TibixDev/blooddisk/releases/download/windows-preview-1/blooddisk-windows-x86_64.zip' '5d4e19ea3b8319c56bae1ee471074e57be9a7257985830cde81a087079e21374'
+    Receive-Package 'wds.zip' 'https://github.com/windirstat/windirstat/releases/download/release/v2.9.3/WinDirStat.zip' 'c980fee14389eb3a160415b0a07361900f3630f232501884863fec40f369a4a4'
+    Receive-Package 'wiz.zip' 'https://diskanalyzer.com/files/wiztree_4_35_portable.zip' 'b3bcbc0b30270eb3f18128ec79b2ec26366a0a850cfb7c278b1ad9b83642168e'
+}
 $bd = "$PWD\bd.zip.files\blooddisk-windows-x86_64\BloodDisk.exe"
 $wds = "$PWD\wds.zip.files\x64\WinDirStat.exe"
 $wiz = "$PWD\wiz.zip.files\WizTree64.exe"
@@ -31,7 +37,7 @@ attach vdisk
     diskpart.exe /s create.txt
     if ($LASTEXITCODE -ne 0) { throw 'Could not create an expandable volume' }
     $disk = Get-DiskImage -ImagePath $image | Get-Disk
-    if (!$disk -or $disk.Count -ne 1 -or $disk.IsBoot -or $disk.IsSystem -or $disk.Size -ne (953675 * 1MB) -or $disk.PartitionStyle -ne 'RAW') {
+    if (!$disk -or @($disk).Count -ne 1 -or $disk.IsBoot -or $disk.IsSystem -or $disk.Size -ne (953675 * 1MB) -or $disk.PartitionStyle -ne 'RAW') {
         $disk | Format-Table Number,BusType,PartitionStyle,Size,IsBoot,IsSystem
         throw 'Unexpected VHDX properties'
     }
@@ -52,6 +58,7 @@ function Start-TreeSizeSetup {
     } catch { Write-Warning $_ }
 }
 function Measure-Job($name, $target, $timeout = 120) {
+    Write-Host "Starting $name on $target"
     $out = Join-Path $work.FullName "$name.csv"
     if (Test-Path $out) { Remove-Item -LiteralPath $out }
     $psi = [Diagnostics.ProcessStartInfo]::new()
@@ -65,9 +72,10 @@ function Measure-Job($name, $target, $timeout = 120) {
     }
     foreach ($arg in $params) { $psi.ArgumentList.Add($arg) }
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $psi.WorkingDirectory = $work.FullName
     $p = [Diagnostics.Process]::Start($psi)
     $startWrite = -1
-    $peak = 0
+    $peak = 0L
     try {
         while (!$p.WaitForExit(10)) {
             if ($startWrite -lt 0 -and [IO.File]::Exists($out)) { $startWrite = $timer.ElapsedMilliseconds }
@@ -81,23 +89,69 @@ function Measure-Job($name, $target, $timeout = 120) {
         $timer.Stop()
         if ($name -eq 'bd') { Write-Host ($p.StandardOutput.ReadToEnd().Trim()) }
         $size = if (Test-Path $out) { (Get-Item $out).Length } else { 0 }
-        Write-Host "RESULT $target $name exit=$($p.ExitCode) firstCSV=$startWrite elapsed=$($timer.ElapsedMilliseconds) peak=$peak size=$size"
+        $rows = if ($size -gt 0) { [Lines]::Count($out) } else { 0 }
+        if ($size -gt 0) { Remove-Item -LiteralPath $out }
+        Write-Host "RESULT $target $name exit=$($p.ExitCode) firstCSV=$startWrite elapsed=$($timer.ElapsedMilliseconds) peak=$peak size=$size rows=$rows"
+        return (($name -eq 'bd' -or ($size -gt 0 -and $rows -gt 0)) -and ($p.ExitCode -eq 0 -or ($name -eq 'bd' -and $p.ExitCode -eq 1)))
     } finally { if (!$p.HasExited) { $p.Kill($true); $p.WaitForExit() }; $p.Dispose() }
 }
-Start-TreeSizeSetup
-try { New-BenchmarkVolume } catch { Write-Warning $_ }
-$volume = if (Test-Path V:\) { 'V:\' } else { 'D:\' }
-$sample = Join-Path $volume 'BloodDisk-performance-sample'
-if (Test-Path $sample) { throw 'Unexpected existing folder' }
-[IO.Directory]::CreateDirectory($sample) | Out-Null
-$watch = [Diagnostics.Stopwatch]::StartNew()
-foreach ($i in 1..350) {
-    $dir = [IO.Directory]::CreateDirectory("$sample\Album-$i")
-    foreach ($j in 1..40) { [IO.File]::WriteAllText("$dir\Track-$j.data", 'test') }
+Add-Type -TypeDefinition @'
+using System.IO;
+public static class Lines {
+    public static long Count(string file) {
+        long lines = 0;
+        using (var stream = File.OpenRead(file)) {
+            var b = new byte[1<<20];
+            for (int n; (n = stream.Read(b, 0, b.Length)) != 0; )
+                for (int i = 0; i < n; ++i) if (b[i] == 10) ++lines;
+        }
+        return lines;
+    }
 }
-Write-Host "Generated 14k files in $($watch.ElapsedMilliseconds) ms"
-$target = if ($volume -eq 'V:\') { $volume } else { $sample }
-foreach ($name in 'bd','wiz','wds','ts') {
-    if (Get-Variable $name -ValueOnly -ErrorAction SilentlyContinue) { try { Measure-Job $name $target 22 } catch { Write-Warning $_ } }
+'@ -CompilerOptions '/optimize'
+$apps = @('bd','wiz','wds')
+if ($Phase -eq 'Install') {
+    Start-TreeSizeSetup
+    exit 0
 }
-foreach ($i in 1..3) { Measure-Job 'bd' 'C:\' }
+if (Test-Path .\ts\TreeSize.exe) { $ts = "$PWD\ts\TreeSize.exe"; $apps += 'ts' }
+function Measure-Rounds([string]$target, [string[]]$apps) {
+    $available = @()
+    foreach ($name in $apps) {
+        try {
+            Write-Host "WARM $target $name"
+            $ok = Measure-Job $name $target 145
+            if ($ok -eq $true) { $available += $name }
+        } catch { Write-Warning $_ }
+    }
+    if ($available.Count -lt 1) { throw 'No completed scans' }
+    # Cyclic order balances position. Reverse the second cycle for three apps.
+    $count = $available.Count
+    $rounds = if ($count -eq 3) { 6 } elseif ($count -eq 4) { 4 } else { 6 }
+    for ($i = 0; $i -lt $rounds; ++$i) {
+        Write-Host "ROUND $target $($i+1)"
+        for ($j = 0; $j -lt $count; ++$j) {
+            $at = ($i + $j) % $count
+            if ($count -eq 3 -and $i -ge 3) { $at = $count-1-$at }
+            $name = $available[$at]
+            try {
+                $ok = Measure-Job $name $target 145
+                if (!$ok) { Write-Warning "Incomplete $name $target" }
+            } catch { Write-Warning $_ }
+        }
+    }
+}
+if ($env:BENCH_DRIVE -eq 'system') {
+    Measure-Rounds 'C:\' $apps
+    exit 0
+}
+if ($Phase -eq 'Create') {
+New-BenchmarkVolume
+Add-Type -Path "$PSScriptRoot\Corpus.cs"
+[Corpus]::Build('V:\')
+Get-Volume -DriveLetter V | Format-Table DriveLetter,FileSystem,Size,SizeRemaining
+Write-Host "Allocated VHDX file bytes $((Get-Item .\metadata.vhdx).Length)"
+exit 0
+}
+if ((Get-Volume -DriveLetter V).FileSystemLabel -ne 'BloodDiskBench') { throw 'Missing test volume' }
+Measure-Rounds 'V:\' $apps
