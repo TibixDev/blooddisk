@@ -22,9 +22,31 @@ pub fn storage_reads() -> Option<u64> needs { std.sys.Fs } {
     .None
 }
 
-pub fn linux_rotational(st: std.os.StatxBuf) -> bool needs { std.sys.Fs } {
+@derive(Copy, Eq)
+pub struct ReadStats {
+    pub requests: u64
+    pub millis: u64
+}
+
+// Fields 1 and 4 are completed reads and cumulative read wait time.
+// Take differences between snapshots, since other processes share the disk.
+pub fn read_stats(device: str) -> Option<ReadStats> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$device/stat") ?? ""
+    let fields = std.text.split_whitespace(text)
+    if fields.len() < 4 { return .None }
+    try {
+        let requests = std.num.parse_u64(fields[0])?
+        let millis = std.num.parse_u64(fields[3])?
+        return .Some(ReadStats { requests, millis })
+    } catch { std.Malformed {} | std.Overflow {} => return .None }
+}
+
+pub fn rotational_device(st: std.os.StatxBuf) -> str needs { std.sys.Fs } {
     let number = "${st.dev_major}:${st.dev_minor}"
-    if st.dev_major != 0 { return rotational_queue("/sys/dev/block/$number") }
+    if st.dev_major != 0 {
+        let device = "/sys/dev/block/$number"
+        return if rotational_queue(device) { move device } else { "" }
+    }
     // Btrfs subvolumes have anonymous device numbers. Use the mount's
     // backing block device instead of guessing from the scan path.
     let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") ?? ""
@@ -36,10 +58,11 @@ pub fn linux_rotational(st: std.os.StatxBuf) -> bool needs { std.sys.Fs } {
         if !device.starts_with("/dev/") { continue }
         let name = device[5..]
         if !name.contains("/") && name != "." && name != ".." {
-            return rotational_queue("/sys/class/block/$name")
+            let block = "/sys/class/block/$name"
+            return if rotational_queue(block) { move block } else { "" }
         }
     }
-    false
+    ""
 }
 
 @target(os: "linux")
@@ -57,6 +80,11 @@ test "rotational detection recognizes partitions and leaves unknown queues alone
             assert rotational_queue("$root/disk") == (flag == "1")
             assert rotational_queue("$root/8:1") == (flag == "1")
         }
+        assert read_stats("$root/8:1").is_none()
+        std.sys.write_text("$root/disk/part/stat", "  128  1  512  12 0 0 0 0 0 0 0\n")?
+        assert read_stats("$root/8:1") == .Some(ReadStats { requests: 128, millis: 12 })
+        std.sys.write_text("$root/disk/part/stat", "1 2 3 bad\n")?
+        assert read_stats("$root/8:1").is_none()
     }
 }
 

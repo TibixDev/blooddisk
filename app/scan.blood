@@ -495,18 +495,30 @@ priv fn merge_batch(mut t: Tree, mut todo: Pending, jobs: Vec<Job>, results: Vec
     }
 }
 
-// A rescan may be entirely memory-resident. Sample only between batches
-// on Linux HDDs, never in the per-file loop. Resume seek ordering as soon
-// as a sample shows actual reads again.
-@derive(Copy)
+// Only Linux disks identified as rotational need samples between batches.
 priv struct ReadPolicy {
     priv nearby: bool
     priv prior: Option<u64> = .None
     priv count: u64 = 0
+    priv device: str = ""
+    priv stats: Option<ReadStats> = .None
+    priv fast: bool = false
 }
 
-priv fn ReadPolicy.observe(mut p: ReadPolicy, reads: Option<u64>) {
-    p.nearby = reads.is_none() || p.prior != reads
+priv fn ReadPolicy.observe(mut p: ReadPolicy, reads: Option<u64>, stats: Option<ReadStats>) {
+    // Virtual disks sometimes report a seek penalty on fast storage.
+    // Require at least 128 reads at <= 100 us each on average to widen
+    // the pool. Queueing adds latency, so use 500 us to switch back.
+    if p.stats is .Some(a) && stats is .Some(b) && b.requests >= a.requests && b.millis >= a.millis {
+        let n = b.requests - a.requests
+        let ms = b.millis - a.millis
+        if n >= 128 {
+            if ms <= n / 10 { p.fast = true }
+            else if ms >= n / 2 { p.fast = false }
+        }
+    } else { p.fast = false }
+    p.stats = stats
+    p.nearby = reads.is_none() || (!p.fast && p.prior != reads)
     p.prior = reads
     p.count = 0
 }
@@ -514,26 +526,46 @@ priv fn ReadPolicy.observe(mut p: ReadPolicy, reads: Option<u64>) {
 priv fn ReadPolicy.completed(mut p: ReadPolicy, count: u64) needs { std.sys.Fs } {
     if p.prior.is_none() { return }
     p.count += count
-    if p.count >= 64 { p.observe(storage_reads()) }
+    if p.count >= 64 {
+        let stats: Option<ReadStats> = if p.stats.is_some() { read_stats(p.device) } else { .None }
+        p.observe(storage_reads(), stats)
+    }
 }
 
 test "rotational scans use all workers on cache hits and resume seek ordering on disk reads" {
     let policy = ReadPolicy { nearby: true, prior: .Some(0) }
-    policy.observe(.Some(4096))
+    policy.observe(.Some(4096), .None)
     assert policy.nearby
-    policy.observe(.Some(4096))
+    policy.observe(.Some(4096), .None)
     assert !policy.nearby
-    policy.observe(.Some(8192))
+    policy.observe(.Some(8192), .None)
     assert policy.nearby
-    policy.observe(.None)
+    policy.observe(.None, .None)
     assert policy.nearby
 }
 
-priv fn walk(mut t: Tree, mut todo: Pending, base: ScanRoot, stop: std.sync.Atomic<bool>, meter: Meter, hdd: bool)
+test "rotational scans recover on low latency devices and handle missing or reset counters" {
+    let p = ReadPolicy { nearby: true }
+    p.observe(.Some(1), .Some(ReadStats { requests: 100, millis: 4 }))
+    p.observe(.Some(2), .Some(ReadStats { requests: 110, millis: 4 }))
+    assert p.nearby
+    p.observe(.Some(3), .Some(ReadStats { requests: 310, millis: 14 }))
+    assert !p.nearby
+    p.observe(.Some(4), .Some(ReadStats { requests: 510, millis: 74 }))
+    assert !p.nearby
+    p.observe(.Some(5), .Some(ReadStats { requests: 710, millis: 374 }))
+    assert p.nearby
+    p.observe(.Some(6), .Some(ReadStats { requests: 910, millis: 380 }))
+    assert !p.nearby
+    p.observe(.Some(7), .Some(ReadStats { requests: 0, millis: 0 }))
+    assert p.nearby
+    p.observe(.Some(8), .None)
+    assert p.nearby
+}
+
+priv fn walk(mut t: Tree, mut todo: Pending, base: ScanRoot, stop: std.sync.Atomic<bool>, meter: Meter, move policy: ReadPolicy)
     needs { std.os.Libc, std.tasks.Tasks, std.sys.Fs, Win32 } {
     let dev = t.device
-    let policy = ReadPolicy { nearby: hdd }
-    if hdd && std.os.target() is .Linux { policy.prior = storage_reads() }
     while !todo.jobs.is_empty() && !stop.load(.Relaxed) {
         let jobs = take_jobs(mut todo)
         let results = read_batch(jobs, base, dev, stop, meter, policy.nearby)
@@ -588,7 +620,7 @@ priv fn scan_tree(path: str, stop: std.sync.Atomic<bool>, meter: Meter, media: O
             t.append(Node { ino: dir.id })
             let todo = seed(mut t, windows_listing(dir.handle, stop, meter), stop, meter)
             let hdd = media ?? (Win32.rotational(path) != 0)
-            walk(mut t, mut todo, .Windows(path.clone()), stop, meter, hdd)
+            walk(mut t, mut todo, .Windows(path.clone()), stop, meter, ReadPolicy { nearby: hdd })
         }
     } else {
         let rootfd = std.os.DirFd.open_dir_nofollow(path) catch {
@@ -604,10 +636,16 @@ priv fn scan_tree(path: str, stop: std.sync.Atomic<bool>, meter: Meter, media: O
         t.append(Node { disk: st.blocks * 512, ino: st.ino })
         meter.allocated.store(st.blocks * 512, .Relaxed)
         if !stop.load(.Relaxed) {
-            let hdd = media ?? linux_rotational(st)
+            let device = if media.is_none() { rotational_device(st) } else { "" }
+            let hdd = media ?? !device.is_empty()
+            let policy = ReadPolicy { nearby: hdd, device: move device }
+            if !policy.device.is_empty() {
+                policy.prior = storage_reads()
+                policy.stats = read_stats(policy.device)
+            }
             let listing = list_directory(rootfd, t.device, stop, meter, hdd)
             let todo = seed(mut t, move listing, stop, meter)
-            walk(mut t, mut todo, .Linux(base), stop, meter, hdd)
+            walk(mut t, mut todo, .Linux(base), stop, meter, move policy)
         }
     }
     t.cancelled = stop.load(.Relaxed)

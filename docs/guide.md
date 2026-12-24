@@ -37,7 +37,7 @@ BloodDisk saves your theme and interface size for the next session.
 BloodDisk selects the scan method automatically.
 On a hard disk, it groups folder reads by file ID to reduce head movement.
 On Linux, it also groups file information requests in large folders.
-If Linux serves the reads from memory, BloodDisk can use all scan workers again.
+If Linux serves the reads from memory or reports a very short wait for disk reads, BloodDisk can use all scan workers again.
 On Windows, a full [MFT scan](windows.md#fast-ntfs-scans) still takes priority.
 
 ## Scan progress
