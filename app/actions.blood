@@ -28,24 +28,27 @@ pub fn choose(mut s: State) needs { std.sys.Process, std.sys.Fs, Win32 } {
     if !path.is_empty() { browse(mut s.picker, move path) }
 }
 
-// Ask the desktop to select the file itself, keeping its entire URI in one
-// argument. Managers without FileManager1 can still show the parent folder.
-priv fn show_item(path: str) -> bool needs { std.sys.Process } {
-    let uri = "file://"
-    std.enc.push_percent(mut uri, path, .Path)
-    let cmd = std.sys.command("busctl")
-    cmd.args = [
-        "--user", "--timeout=2s", "call", "org.freedesktop.FileManager1",
-        "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
-        "ShowItems", "ass", "1", move uri, ""
-    ]
-    let _ = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { .. } | std.sys.IoError { .. } => return false
-    }
-    true
+// Keep paths and identity independent of the current selection. The tree
+// may have been replaced by the time the desktop replies to ShowItems.
+pub struct RevealJob {
+    pub folder: str
+    pub device: u64
+    pub ino: u64
+    pub file: str = ""
+    pub pid: i32 = 0
 }
 
-pub fn reveal(mut s: State, id: u64) needs { std.sys.Process, std.sys.Fs, Win32 } {
+priv fn check_folder(job: RevealJob) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(job.folder) catch {
+        std.sys.IoError { .. } => return "Folder unavailable. Press F5 to rescan."
+    }
+    if st.kind != .Dir || st.inode != job.ino || st.dev != job.device {
+        return "Folder changed. Press F5 to rescan."
+    }
+    ""
+}
+
+pub fn reveal(mut s: State, id: u64) needs { std.sys.Fs, Win32 } {
     if id >= s.tree.nodes.len() { return }
     s.notice = ""
     s.feedback = ""
@@ -55,23 +58,116 @@ pub fn reveal(mut s: State, id: u64) needs { std.sys.Process, std.sys.Fs, Win32 
     let path = s.tree.path(folder).to_str() catch {
         std.Malformed {} => { s.notice = "The file manager needs a UTF-8 path"; return }
     }
-    // Never pass a file to xdg-open, even if a scanned directory was replaced.
-    let st = std.sys.Fs.stat(path) catch {
-        std.sys.IoError { .. } => { s.notice = "Folder unavailable. Press F5 to rescan."; return }
+    let job = RevealJob { folder: move path, device: s.tree.device, ino: s.tree.nodes[folder].ino }
+    if folder != id { job.file = s.tree.path(id).to_str() ?? "" }
+    s.notice = check_folder(job)
+    if s.notice.is_empty() { s.reveals.push(move job) }
+}
+
+// Never capture pipes from desktop applications. xdg-open can stay alive
+// for the entire lifetime of the file manager and so can its descendants.
+priv fn launch(cmd: std.sys.Command) -> i32 needs { std.sys.Process } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null
+        own_group: false, reset_sigpipe: true, detached: true
+    }) catch { std.sys.IoError { .. } => return 0 }
+    let detached = std.sys.IoChild.detach(move child)
+    match move detached {
+        .Ok(pid) => pid.to_i32()
+        .Err(std.sys.IoDetachError { child, .. }) => { std.sys.IoChild.abort(move child); 0 }
     }
-    if st.kind != .Dir || st.inode != s.tree.nodes[folder].ino || st.dev != s.tree.device {
-        s.notice = "Folder changed. Press F5 to rescan."
-        return
+}
+
+priv fn show_item(path: str) -> i32 needs { std.sys.Process } {
+    let uri = "file://"
+    std.enc.push_percent(mut uri, path, .Path)
+    let cmd = std.sys.command("busctl")
+    cmd.args = [
+        "--user", "--timeout=2s", "call", "org.freedesktop.FileManager1",
+        "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
+        "ShowItems", "ass", "1", move uri, ""
+    ]
+    launch(cmd)
+}
+
+// A detached child still needs to be reaped while BloodDisk is open.
+// Only poll the specific launcher we started, never other app children.
+priv fn exited_ok(pid: i32) -> Option<bool> needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    let done = std.sys.ProcSys.wait(pid, mut status, std.sys.WNOHANG) catch {
+        std.os.Errno { code } => return if code == std.os.EINTR { .None } else { .Some(false) }
     }
-    if folder != id {
-        let file = s.tree.path(id).to_str() ?? ""
-        if !file.is_empty() && show_item(file) { return }
+    if done == 0 { return .None }
+    .Some(status.value == 0)
+}
+
+// Keep each request independent so a long-running file manager cannot
+// block opening a second path. A zero PID means this request is finished.
+priv fn advance(mut job: RevealJob) -> str needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    if job.pid > 0 {
+        let .Some(ok) = exited_ok(job.pid) else { return "" }
+        job.pid = 0
+        if ok { return "" }
+        if job.file.is_empty() { return "Could not open the file manager" }
+    } else if !job.file.is_empty() {
+        job.pid = show_item(job.file)
+        if job.pid > 0 { return "" }
+    }
+    // Recheck identity after a failed D-Bus request. A replacement
+    // file must never be passed to the default application launcher.
+    if !job.file.is_empty() {
+        let error = check_folder(job)
+        if !error.is_empty() { return move error }
+        job.file = ""
     }
     let cmd = std.sys.command("xdg-open")
-    std.sys.arg(mut cmd, path)
-    let _ = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { .. } => { s.notice = "Could not open the file manager"; return }
-        std.sys.IoError { .. } => { s.notice = "Could not start xdg-open"; return }
+    std.sys.arg(mut cmd, job.folder)
+    job.pid = launch(cmd)
+    if job.pid == 0 { "Could not start xdg-open" } else { "" }
+}
+
+pub fn poll_reveals(mut s: State) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let changed = false
+    let i = s.reveals.len()
+    while i > 0 {
+        i -= 1
+        let error = advance(mut s.reveals[i])
+        if s.reveals[i].pid != 0 { continue }
+        let _ = s.reveals.swap_remove(i) catch { NotFound {} => continue }
+        if !error.is_empty() && s.notice.is_empty() && !s.picker.visible && !s.scanning {
+            s.notice = move error
+            changed = true
+        }
+    }
+    changed
+}
+
+@target(os: "linux")
+test "file manager runs independently and a delayed fallback checks the folder again" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-launch")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let folder = "$root/photos"
+        std.sys.Fs.make_dir_all(folder)?
+        let st = std.sys.Fs.stat(folder)?
+        let cmd = std.sys.command("/bin/sh")
+        cmd.cwd = root.clone()
+        // A bounded wait avoids leaving a helper behind if this test fails.
+        cmd.args = ["-c", "for i in 1 2 3 4 5 6 7 8 9 10; do test -e release && exit 1; sleep 0.1; done"]
+        let pid = launch(cmd)
+        assert pid > 0
+        let s = State { tree: Tree { root: "" }, target: "", pending: false }
+        s.reveals.push(RevealJob {
+            folder: folder.clone(), device: st.dev, ino: st.inode, file: "$folder/image", pid
+        })
+        assert !poll_reveals(mut s) && s.reveals.len() == 1
+        std.sys.Fs.rename(folder, "$root/moved")?
+        std.sys.write_text(folder, "replacement")?
+        std.sys.write_text("$root/release", "")?
+        let _ = std.sys.wait_no_reap(std.sys.P_PID, pid, false)?
+        assert poll_reveals(mut s)
+        assert s.reveals.is_empty() && s.notice.contains("changed")
     }
 }
 
@@ -83,7 +179,7 @@ pub fn copy_path(mut s: State, id: u64) {
     if s.clipboard.is_empty() { s.notice = "Path actions require a UTF-8 name" }
 }
 
-pub fn popup_action(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Process, Win32 } {
+pub fn popup_action(mut s: State, move msg: Msg) needs { std.sys.Fs, Win32 } {
     if msg is .Escape || msg is .Dismiss || msg is .Back {
         s.popup = .Closed
         return

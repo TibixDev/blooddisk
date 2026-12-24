@@ -173,6 +173,26 @@ static HWND main_window(void) {
     return NULL;
 }
 
+// Only called from the window thread after an explicit Fast scan. Build the
+// entire argument list here. No user-supplied path or other flags are forwarded.
+int32_t bd_win_elevate(uint8_t letter, int32_t icon) {
+    if (!((letter >= 'A' && letter <= 'Z') || (letter >= 'a' && letter <= 'z'))) return 0;
+    HWND owner = main_window();
+    if (!owner) return 0;
+    wchar_t exe[32768], args[32];
+    DWORD length = GetModuleFileNameW(NULL, exe, ARRAYSIZE(exe));
+    if (!length || length >= ARRAYSIZE(exe)) return 0;
+    const wchar_t *mark = icon == 1 ? L"orbit" : icon == 2 ? L"tiles" : L"stack";
+    if (swprintf(args, ARRAYSIZE(args), L"--icon=%ls %lc:\\", mark, (wint_t)letter) < 0) return 0;
+    SHELLEXECUTEINFOW launch = {
+        .cbSize = sizeof(launch), .hwnd = owner, .lpVerb = L"runas",
+        .lpFile = exe, .lpParameters = args, .nShow = SW_SHOWNORMAL,
+        .fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI
+    };
+    // Both Cancel and launch failures leave the original app running.
+    return ShellExecuteExW(&launch) != FALSE;
+}
+
 void bd_win_progress(int32_t value) {
     static _Thread_local ITaskbarList3 *bar;
     HWND hwnd = main_window();

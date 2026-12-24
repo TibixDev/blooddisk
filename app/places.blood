@@ -25,6 +25,7 @@ pub struct Location {
 
 pub struct Picker {
     pub visible: bool = false
+    pub drive_scan: DriveScan = .Directory
     pub dialog_requested: bool = false
     pub home: str = "/"
     pub downloads: str = ""
@@ -142,7 +143,7 @@ pub fn disk_estimate(path: str) -> u64 needs { std.sys.Fs, Volumes, Win32 } {
     0
 }
 
-pub fn browse(mut picker: Picker, move path: str) needs { std.sys.Fs } {
+pub fn browse(mut picker: Picker, move path: str) needs { std.sys.Fs, Win32 } {
     if !picker.path.is_empty() && picker.path != path {
         picker.back.push(Location { path: picker.path.clone(), page: picker.page })
         picker.forward.clear()
@@ -150,7 +151,7 @@ pub fn browse(mut picker: Picker, move path: str) needs { std.sys.Fs } {
     load_directory(mut picker, move path)
 }
 
-pub fn history(mut picker: Picker, forward: bool) needs { std.sys.Fs } {
+pub fn history(mut picker: Picker, forward: bool) needs { std.sys.Fs, Win32 } {
     let next = if forward { picker.forward.try_pop() } else { picker.back.try_pop() }
     if move next is .Some(place) {
         let current = Location { path: picker.path.clone(), page: picker.page }
@@ -160,8 +161,9 @@ pub fn history(mut picker: Picker, forward: bool) needs { std.sys.Fs } {
     }
 }
 
-priv fn load_directory(mut picker: Picker, move path: str, page: u64 = 0) needs { std.sys.Fs } {
+priv fn load_directory(mut picker: Picker, move path: str, page: u64 = 0) needs { std.sys.Fs, Win32 } {
     picker.path = move path
+    picker.drive_scan = .Directory
     picker.page = 0
     picker.error = ""
     picker.folders.clear()
@@ -169,6 +171,7 @@ priv fn load_directory(mut picker: Picker, move path: str, page: u64 = 0) needs 
     let listing = std.sys.Fs.list_lossless(picker.path) catch {
         std.sys.IoError { .. } => { picker.error = "Unable to read this folder"; return }
     }
+    picker.drive_scan = drive_scan(picker.path)
     for e in listing.entries {
         if e.kind != .Dir { continue }
         if e.hidden || e.name.starts_with(".") {

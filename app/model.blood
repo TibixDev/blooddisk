@@ -19,10 +19,12 @@ pub struct State {
     pub tree: Tree
     pub target: str
     pub pending: bool = true
+    pub ask_admin: bool = false
     pub branch: u64 = REST
     pub popup: Popup = .Closed
     pub removal: Option<Removal> = .None
     pub clipboard: str = ""
+    pub reveals: Vec<RevealJob> = []
     pub feedback: str = ""
     pub scanning: bool = false
     pub show_progress: bool = false

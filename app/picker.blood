@@ -143,6 +143,19 @@ priv fn directory_browser(mut v: ui.View<Msg>, s: State, width: f32) {
         directory_rows(mut v, s, width)
         rule(mut v, "bottom")
         v.row("confirm", ui.Box { h: .Fixed(65.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if p.drive_scan == .Ask && p.error.is_empty() {
+                v.col("fast", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                    if s.notice.is_empty() { label(mut v, "title", "Fast NTFS scan", 13.0, ui.FACE_MEDIUM, WHITE) }
+                    else { clipped(mut v, "title", s.notice, width - 282.0, 12.5, ui.FACE_MEDIUM, 0xffbb95) }
+                    let note = if width >= 480.0 { "Restarts as administrator" } else { "Restarts as admin" }
+                    label(mut v, "note", note, 12.0, ui.FACE_REGULAR, MUTED)
+                }
+                v.space()
+                action(mut v, s, "standard", .Scan, "Standard", .Secondary, .StandardScan)
+                v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
+                action(mut v, s, "go", .Shield, "Fast scan", .Primary, .Start)
+                return
+            }
             if !s.notice.is_empty() {
                 clipped(mut v, "notice", s.notice, width - 195.0, 12.5, ui.FACE_MEDIUM, 0xffbb95)
             } else {
@@ -156,7 +169,10 @@ priv fn directory_browser(mut v: ui.View<Msg>, s: State, width: f32) {
                 }
             }
             v.space()
-            if p.error.is_empty() { action(mut v, s, "go", .Scan, "Scan here", .Primary, .Start) }
+            if p.error.is_empty() {
+                let title = if p.drive_scan == .Direct { "Fast scan" } else { "Scan here" }
+                action(mut v, s, "go", .Scan, title, .Primary, .Start)
+            }
             else { action(mut v, s, "retry", .Refresh, "Try again", .Secondary, .Refresh) }
         }
     }

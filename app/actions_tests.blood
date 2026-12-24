@@ -73,6 +73,7 @@ test "raw names are never round tripped through replacement characters for actio
     }
 }
 
+@target(os: "linux")
 test "file manager uses the context target and refuses a folder replaced by a file" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-reveal")?
@@ -86,21 +87,23 @@ test "file manager uses the context target and refuses a folder replaced by a fi
         let file = find_path(t, "$root/photos/50% #1.jpg")
         let selected = find_path(t, "$root/other")
         let s = State { tree: move t, target: root.clone(), pending: false, selected }
-        provide { std.sys.Process.Test } {
-            popup_action(mut s, .Context { id: file, x: 1.0, y: 1.0 })
-            popup_action(mut s, .Reveal)
-            assert s.popup is .Closed && s.notice.is_empty() && s.selected == selected
-            std.sys.Fs.rename("$root/photos", "$root/moved")?
-            std.sys.write_text("$root/photos", "replacement")?
-            popup_action(mut s, .Context { id: photos, x: 1.0, y: 1.0 })
-            popup_action(mut s, .Reveal)
-            assert s.popup is .Closed && s.notice.contains("changed") && s.selected == selected
-            popup_action(mut s, .Context { id: 0, x: 1.0, y: 1.0 })
-            popup_action(mut s, .AskRemove(.Permanent))
-            assert s.popup is .Menu { .. } && s.removal.is_none()
-            popup_action(mut s, .Reveal)
-            assert s.notice.is_empty() && s.popup is .Closed
-        }
+        popup_action(mut s, .Context { id: file, x: 1.0, y: 1.0 })
+        popup_action(mut s, .Reveal)
+        assert s.popup is .Closed && s.notice.is_empty() && s.selected == selected
+        assert s.reveals.len() == 1 && s.reveals[0].folder == "$root/photos"
+        assert s.reveals[0].file == "$root/photos/50% #1.jpg"
+        std.sys.Fs.rename("$root/photos", "$root/moved")?
+        std.sys.write_text("$root/photos", "replacement")?
+        popup_action(mut s, .Context { id: photos, x: 1.0, y: 1.0 })
+        popup_action(mut s, .Reveal)
+        assert s.popup is .Closed && s.notice.contains("changed") && s.selected == selected
+        assert s.reveals.len() == 1
+        popup_action(mut s, .Context { id: 0, x: 1.0, y: 1.0 })
+        popup_action(mut s, .AskRemove(.Permanent))
+        assert s.popup is .Menu { .. } && s.removal.is_none()
+        popup_action(mut s, .Reveal)
+        assert s.notice.is_empty() && s.popup is .Closed
+        assert s.reveals.len() == 2 && s.reveals[1].folder == root && s.reveals[1].file.is_empty()
     }
 }
 

@@ -59,6 +59,7 @@ pub fn load_icons(mut win: ui.Window, mut art: Art) needs { ui.WindowHost } {
     upload(mut win, mut art, .Browse, [white, muted])
     upload(mut win, mut art, .Pick, [white])
     upload(mut win, mut art, .Scan, [white])
+    if std.os.windows() { upload(mut win, mut art, .Shield, [white]) }
     let places: Vec<Icon> = [.Disk, .Home, .Monitor, .Usb, .Tree, .Download]
     for k in places { upload(mut win, mut art, k, [muted, fg, coral]) }
     let tones: Vec<ui.Color> = [muted]

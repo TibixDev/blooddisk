@@ -42,7 +42,15 @@ To print a summary without a window, open PowerShell in the extracted folder and
 
 ## Fast NTFS scans
 
-Preview 2 can read the MFT directly when you scan a whole local NTFS drive.
+BloodDisk can read the MFT directly when you scan a whole local NTFS drive.
+
+**Builds from this source** offer **Fast scan** when you select an eligible drive.
+If Windows asks for permission, select **Yes** to restart BloodDisk and scan that drive.
+The entire app, including file actions, runs as administrator until you close it.
+To scan with your current permissions, select **Standard** or decline the prompt.
+Opening BloodDisk, refreshing results, scanning a folder and running `--scan` do not request administrator rights.
+
+**Windows Preview 2** requires a manual restart for this feature.
 
 1. Open the extracted folder in File Explorer.
 2. Right-click `BloodDisk.exe` and select **Run as administrator**.
@@ -52,7 +60,6 @@ The progress bar shows how many records BloodDisk has read. BloodDisk then build
 Look for **MFT scan** beside the elapsed time in the results window.
 An elevated scan can show file names in protected folders. File actions still use Windows access checks.
 
-BloodDisk never requests administrator rights. You can open it as a standard user.
 For a folder scan, or if Windows denies volume access, BloodDisk reads directories.
 It also uses this method if the NTFS format is unsupported, the table is too large for available memory,
 or a record fails validation. A scan reads current metadata each time. BloodDisk saves no file index on disk.
@@ -96,7 +103,6 @@ In Git Bash, clone the source with LF line endings and stage the locked UI packa
 ```sh
 git clone -c core.autocrlf=false -c core.eol=lf https://github.com/TibixDev/blooddisk.git
 cd blooddisk
-git switch --detach windows-preview-2
 ./tools/prepare
 ./tools/pack-icons
 ```

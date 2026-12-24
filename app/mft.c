@@ -105,22 +105,60 @@ static bool queue_read(MftReader *m, Block *b) {
     return true;
 }
 
+static bool mft_enabled(const char *root, size_t len) {
+    if (len != 3 || root[1] != ':' || (root[2] != '\\' && root[2] != '/') ||
+        !((root[0] >= 'a' && root[0] <= 'z') || (root[0] >= 'A' && root[0] <= 'Z'))) return false;
+    wchar_t opt[2];
+    return GetEnvironmentVariableW(L"BLOODDISK_MFT", opt, 2) != 1 || opt[0] != '0';
+}
+
+static HANDLE open_volume(char letter) {
+    wchar_t path[] = L"\\\\.\\C:";
+    path[4] = letter;
+    return CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
+}
+
+// The picker probes just the selected drive. Only an access denial for a
+// local NTFS root can justify a UAC prompt. Never try to elevate twice.
+enum { DIRECTORY_SCAN, MFT_DIRECT, MFT_ASK };
+int32_t bd_win_mft_mode(const char *root, size_t len) {
+    if (!mft_enabled(root, len)) return DIRECTORY_SCAN;
+    wchar_t drive[] = L"C:\\", fs[32];
+    drive[0] = root[0];
+    UINT type = GetDriveTypeW(drive);
+    if ((type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK) ||
+        !GetVolumeInformationW(drive, NULL, 0, NULL, NULL, NULL, fs, 32) ||
+        _wcsicmp(fs, L"NTFS") != 0) return DIRECTORY_SCAN;
+    HANDLE dir = CreateFileW(drive, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (dir == INVALID_HANDLE_VALUE) return DIRECTORY_SCAN;
+    BY_HANDLE_FILE_INFORMATION stat;
+    bool real_root = GetFileInformationByHandle(dir, &stat) && stat.nFileIndexLow == 5 &&
+                     !(stat.nFileIndexHigh & 0xffff) && !(stat.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+    CloseHandle(dir);
+    if (!real_root) return DIRECTORY_SCAN;
+    HANDLE vol = open_volume(root[0]);
+    if (vol != INVALID_HANDLE_VALUE) {
+        CloseHandle(vol);
+        return MFT_DIRECT;
+    }
+    if (GetLastError() != ERROR_ACCESS_DENIED) return DIRECTORY_SCAN;
+    TOKEN_ELEVATION elevation;
+    DWORD got;
+    if (!GetTokenInformation(GetCurrentProcessToken(), TokenElevation, &elevation, sizeof(elevation), &got) ||
+        elevation.TokenIsElevated) return DIRECTORY_SCAN;
+    return MFT_ASK;
+}
+
 // The root was already opened without following reparse points. Confirm its
 // serial and file number to exclude SUBST paths, redirected drives and races.
 int32_t bd_win_mft_open(const char *root, size_t len, uint64_t serial, uint64_t root_id, MftInfo *out) {
-    if (len != 3 || root[1] != ':' || (root[2] != '\\' && root[2] != '/') ||
-        !((root[0] >= 'a' && root[0] <= 'z') || (root[0] >= 'A' && root[0] <= 'Z')) ||
-        (root_id & NTFS_INDEX_MASK) != 5) return ERROR_NOT_SUPPORTED;
-    wchar_t opt[2];
-    if (GetEnvironmentVariableW(L"BLOODDISK_MFT", opt, 2) == 1 && opt[0] == '0')
-        return ERROR_NOT_SUPPORTED;
-
-    wchar_t path[] = L"\\\\.\\C:";
+    if (!mft_enabled(root, len) || (root_id & NTFS_INDEX_MASK) != 5) return ERROR_NOT_SUPPORTED;
     wchar_t table[] = L"\\\\?\\C:\\$MFT::$DATA";
-    path[4] = table[4] = root[0];
+    table[4] = root[0];
     const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    HANDLE vol = CreateFileW(path, GENERIC_READ, share, NULL, OPEN_EXISTING,
-                             FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
+    HANDLE vol = open_volume(root[0]);
     if (vol == INVALID_HANDLE_VALUE) return (int32_t)GetLastError();
     struct { NTFS_VOLUME_DATA_BUFFER v; NTFS_EXTENDED_VOLUME_DATA ex; } data = {0};
     DWORD got = 0;

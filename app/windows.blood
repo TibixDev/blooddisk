@@ -44,6 +44,8 @@ pub struct WinMftRow {
 }
 
 pub shareable extern service Win32 {
+    @target(os: "windows") fn mft_mode(root: [u8]) -> i32 = "bd_win_mft_mode"
+    @target(os: "windows") fn elevate(letter: u8, icon: i32) -> i32 = "bd_win_elevate"
     @target(os: "windows") fn mft_open(root: [u8], serial: u64, id: u64, mut info: WinMftInfo) -> i32 = "bd_win_mft_open"
     @target(os: "windows") fn mft_next(mut info: WinMftInfo, mut rows: [WinMftRow], mut names: [u8]) -> i32 = "bd_win_mft_next"
     @target(os: "windows") fn mft_close(handle: u64) = "bd_win_mft_close"
@@ -60,6 +62,23 @@ pub shareable extern service Win32 {
     @target(os: "windows") fn unlock(handle: u64) = "bd_win_unlock"
     @target(os: "windows") fn erase(handle: u64) -> i32 = "bd_win_erase"
     @target(os: "windows") fn recycle(path: [u8], volume: u64, id: u64, folder: i32) -> i32 = "bd_win_recycle"
+}
+
+@derive(Copy, Eq)
+pub enum DriveScan { Directory, Direct, Ask }
+
+pub fn drive_scan(path: str) -> DriveScan needs { Win32 } {
+    if std.os.target() is .Windows && path.len() == 3 {
+        return match Win32.mft_mode(path) { 1 => .Direct, 2 => .Ask, _ => .Directory }
+    }
+    .Directory
+}
+
+pub fn restart_for_scan(path: str, mark: Icon) -> bool needs { Win32 } {
+    // Removable drives and permissions can change while the picker is open.
+    if drive_scan(path) != .Ask { return false }
+    let icon: i32 = match mark { .Orbit => 1, .Tiles => 2, _ => 0 }
+    Win32.elevate(path.byte(0), icon) != 0
 }
 
 pub fn windows_volumes() -> Vec<Volume> needs { Win32 } {

@@ -12,7 +12,7 @@ Package {
         linux: Link { libs: ["systemd"] }
         windows: Link {
             c_sources: ["win32.c", "mft.c"]
-            libs: ["shell32", "ole32", "uuid", "user32"]
+            libs: ["shell32", "ole32", "uuid", "user32", "advapi32"]
         }
     }
 }

@@ -20,7 +20,7 @@ test "Linux reports available space and mounted volumes" {
 }
 
 test "browsing reads one level without scanning files and can reveal dot folders" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-picker")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -65,7 +65,7 @@ test "Lucide and the three app marks rasterize with antialiased edges" {
 
 
 test "picker history survives rereads and a new choice clears the forward path" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-history")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -121,6 +121,7 @@ test "Windows NTFS lists the test drive and browses a folder" {
         std.sys.Fs.make_dir_all("$root\\Test folder")?
         let picker = Picker { home: root.clone() }
         show_picker(mut picker, root.clone())
+        assert picker.drive_scan == .Directory && !restart_for_scan(root, .Stack)
         assert picker.folders.len() == 1 && picker.folders[0] == "Test folder"
         assert picker.error.is_empty() && !picker.volumes.is_empty()
         let found = false
