@@ -203,7 +203,7 @@ test "incomplete branches and skipped descendants block permanent deletion" {
     t.issues.push(Issue { directory: 4, errors: 0, skipped: 1, code: 0 })
     assert !complete_for_delete(t, 1) && !complete_for_delete(t, 2)
     assert complete_for_delete(t, 3)
-    provide { std.sys.Fs.Empty, std.sys.Process.Test } {
+    provide { std.sys.Fs.Empty, std.sys.Process.Test, Win32 } {
         let s = State { tree: move t, target: "/disk", pending: false }
         popup_action(mut s, .Context { id: 2, x: 1.0, y: 1.0 })
         popup_action(mut s, .AskRemove(.Permanent))
