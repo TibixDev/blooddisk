@@ -56,6 +56,7 @@ try {
     $env:APPDATA = Join-Path $work 'Preferences'
     [IO.File]::WriteAllBytes((Join-Path $folder 'image.png'), [byte[]]::new(32768))
     [IO.File]::WriteAllBytes((Join-Path $root 'audio.wav'), [byte[]]::new(12288))
+    Add-Type -AssemblyName System.Drawing
     foreach ($view in 'picker','map','light') {
         $png = Join-Path $work "$view.png"
         $options = @('--headless-render', $png, '--frames', '2')
@@ -69,6 +70,23 @@ try {
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $png) -or
             [Convert]::ToHexString([IO.File]::ReadAllBytes($png)[0..7]) -ne '89504E470D0A1A0A') {
             throw "Could not render the $view"
+        }
+        # Headless frames use the same logical window size at each zoom.
+        # Check the toolbar away from text, icons and edges.
+        $frame = [Drawing.Bitmap]::new($png)
+        try {
+            $toolbar = $frame.GetPixel(8, 8).GetBrightness()
+            if ($view -eq 'map') {
+                if ($toolbar -gt 0.3) { throw 'Expected the default dark toolbar' }
+                $baseWidth = $frame.Width
+            } elseif ($view -eq 'light') {
+                if ($toolbar -lt 0.9) { throw 'Saved Paper theme did not load' }
+                if ([Math]::Abs($frame.Width - 1.3 * $baseWidth) -gt 1) {
+                    throw "Expected 130% zoom. Image widths were $baseWidth and $($frame.Width)"
+                }
+            }
+        } finally {
+            $frame.Dispose()
         }
         if ($Renders) {
             [IO.Directory]::CreateDirectory($Renders) | Out-Null

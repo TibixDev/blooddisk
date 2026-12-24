@@ -383,8 +383,9 @@ priv fn desktop(move path: str, move home: str, mark: Icon, render: bool) -> u8
     let r = ui.app.Runner.open<u8, Msg>()
     defer r.close()
     let s = State { tree: Tree { root: "" }, target: move path }
-    if std.sys.config_dir() is .Some(base) && std.path.is_abs(base) {
-        s.config = std.path.join(base, "blooddisk")
+    let flavor = std.path.host_flavor()
+    if std.sys.config_dir() is .Some(base) && std.path.is_abs_in(flavor, base) {
+        s.config = std.path.join_in(flavor, base, "blooddisk")
         s.prefs = Preferences.read(s.config)
         s.colors = s.prefs.theme.colors()
     }

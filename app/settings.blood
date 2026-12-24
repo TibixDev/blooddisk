@@ -12,7 +12,7 @@ pub const MAX_ZOOM: u64 = 160
 pub fn Preferences.read(folder: str) -> Preferences needs { std.sys.Fs } {
     let prefs = Preferences {}
     if folder.is_empty() { return prefs }
-    let path = std.path.join(folder, "settings")
+    let path = std.path.join_in(std.path.host_flavor(), folder, "settings")
     let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return prefs }
     if info.kind != .File || info.len > 4096 { return prefs }
     let text = std.sys.Fs.read_text(path) ?? ""
@@ -35,7 +35,7 @@ pub fn Preferences.save(p: Preferences, folder: str) -> bool needs { std.sys.Fs 
     let text = "theme=${p.theme.name()}\nzoom=${p.zoom}\n"
     try {
         std.sys.Fs.make_dir_all(folder)?
-        std.sys.Fs.write_atomic(std.path.join(folder, "settings"), text)?
+        std.sys.Fs.write_atomic(std.path.join_in(std.path.host_flavor(), folder, "settings"), text)?
     } catch { std.sys.IoError { .. } => return false }
     true
 }
