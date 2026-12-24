@@ -47,5 +47,14 @@ jobs:
         run: blood check app
       - name: Build BloodDisk
         run: blood build blooddisk.main -o blooddisk.exe
-      - name: Test the scanner and Direct3D renderer
-        run: ./tools/check-windows.ps1 -Exe ./blooddisk.exe
+      - name: Build the portable ZIP
+        run: ./tools/package-windows.ps1
+      - name: Test the extracted scanner and Direct3D renderer
+        run: ./tools/check-windows.ps1
+      - name: Save tested package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blooddisk-windows-x86_64
+          path: dist/blooddisk-windows-x86_64.zip*
+          if-no-files-found: error
+          retention-days: 7

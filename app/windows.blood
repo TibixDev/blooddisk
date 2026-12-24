@@ -2,6 +2,7 @@ namespace blooddisk
 
 // Win32 owns only the system handles and the reusable kernel directory
 // buffer. Paths and file names cross this boundary as length-delimited UTF-8.
+@derive(Copy)
 @repr(C)
 pub struct WinDirectory {
     pub handle: u64 = 0
@@ -9,6 +10,7 @@ pub struct WinDirectory {
     pub id: u64 = 0
 }
 
+@derive(Copy)
 @repr(C)
 pub struct WinEntry {
     pub id: u64 = 0
@@ -27,6 +29,10 @@ pub shareable extern service Win32 {
     @target(os: "windows") fn choose(path: [u8], mut output: [u8]) -> i32 = "bd_win_choose"
     @target(os: "windows") fn reveal(path: [u8], folder: i32) -> i32 = "bd_win_reveal"
     @target(os: "windows") fn progress(value: i32) = "bd_win_progress"
+    @target(os: "windows") fn lock(path: [u8], volume: u64, id: u64, folder: i32, removing: i32, mut handle: u64) -> i32 = "bd_win_lock"
+    @target(os: "windows") fn unlock(handle: u64) = "bd_win_unlock"
+    @target(os: "windows") fn erase(handle: u64) -> i32 = "bd_win_erase"
+    @target(os: "windows") fn recycle(path: [u8], volume: u64, id: u64, folder: i32) -> i32 = "bd_win_recycle"
 }
 
 pub fn windows_volumes() -> Vec<Volume> needs { Win32 } {
@@ -85,6 +91,54 @@ pub fn windows_progress(value: i32) needs { Win32 } {
     Win32.progress(value)
 }
 
+priv fn erase_scanned(t: Tree, id: u64, stop: std.sync.Atomic<bool>, removed: std.sync.Atomic<u64>)
+    -> i32 needs { Win32 } {
+    if stop.load(.Relaxed) { return 995 }
+    let node = t.nodes[id]
+    let handle: u64 = 0
+    let folder: i32 = if node.kind == .Directory { 1 } else { 0 }
+    let code = Win32.lock(t.path(id), t.device, node.ino, folder, 1, mut handle)
+    if code != 0 { return code }
+    defer Win32.unlock(handle)
+    if node.kind == .Directory {
+        let contents = t.folder(id)
+        for child in contents.first.to_u64()..contents.end.to_u64() {
+            let failure = erase_scanned(t, child, stop, removed)
+            if failure != 0 { return failure }
+        }
+    }
+    if stop.load(.Relaxed) { return 995 }
+    let result = Win32.erase(handle)
+    if result == 0 { let _ = removed.fetch_add(1, .Relaxed) }
+    result
+}
+
+pub fn windows_remove(t: Tree, request: Removal, stop: std.sync.Atomic<bool>, removed: std.sync.Atomic<u64>)
+    -> str needs { Win32 } {
+    let id = request.id
+    let node = t.nodes[id]
+    if node.kind == .Link || t.folder(id).links > 0 { return REPARSE_WARNING }
+    if !complete_for_delete(t, id) { return INCOMPLETE_DELETE }
+    if stop.load(.Relaxed) { return "Deletion stopped" }
+    let parent = node.parent.to_u64()
+    let guard: u64 = 0
+    let code = Win32.lock(t.path(parent), t.device, t.nodes[parent].ino, 1, 0, mut guard)
+    if code != 0 { return windows_error(code) }
+    defer Win32.unlock(guard)
+    if request.kind == .Trash {
+        let folder: i32 = if node.kind == .Directory { 1 } else { 0 }
+        let result = Win32.recycle(t.path(id), t.device, node.ino, folder)
+        if result == 50 { return "Could not move this item to the Recycle Bin" }
+        if result != 0 { return windows_error(result) }
+        return ""
+    }
+    let result = erase_scanned(t, id, stop, removed)
+    if result != 0 { return windows_error(result) }
+    ""
+}
+
+pub const REPARSE_WARNING: str = "This folder contains a link, junction or cloud placeholder. Use File Explorer to remove it."
+
 pub fn windows_error(code: i32) -> str {
     match code {
         2 | 3 => "Folder not found"
@@ -96,6 +150,7 @@ pub fn windows_error(code: i32) -> str {
         145 => "Folder is no longer empty"
         206 => "Path too long"
         267 => "Expected a folder"
+        995 => "Deletion stopped"
         1168 => "Item changed. Press F5 to rescan."
         1920 => "Cannot open a reparse point"
         _ => "Windows error $code"

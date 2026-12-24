@@ -75,7 +75,7 @@ pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
     let w = std.num.min(504.0, width - 90.0)
     let title = match s.removal {
         .Some(Removal { kind: .Permanent, .. }) => "Deleting permanently"
-        .Some(_) => "Moving to Trash"
+        .Some(_) => if std.os.windows() { "Moving to the Recycle Bin" } else { "Moving to Trash" }
         .None => "Scanning folders"
     }
     v.col("scan", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>

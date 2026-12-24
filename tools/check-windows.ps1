@@ -1,9 +1,15 @@
 # Exercise the real desktop binary with an isolated, disposable NTFS tree.
-param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = 'Stop'
-$Exe = (Resolve-Path -LiteralPath $Exe).Path
+$name = 'blooddisk-windows-x86_64'
+$zip = Join-Path (Split-Path $PSScriptRoot) "dist\$name.zip"
+if ((Get-Content "$zip.sha256") -ne "$((Get-FileHash $zip).Hash)  $name.zip") {
+    throw 'Windows ZIP checksum mismatch'
+}
 $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+Push-Location $work
 try {
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
+    $Exe = Join-Path $work "$name\BloodDisk.exe"
     $root = Join-Path $work 'Sample folder'
     $folder = Join-Path $root '測試 Țară'
     [IO.Directory]::CreateDirectory($folder) | Out-Null
@@ -18,6 +24,15 @@ try {
     }
     # Keep cleanup independent of junction traversal behavior in the shell.
     [IO.Directory]::Delete((Join-Path $folder 'loop'))
+    $deep = $root
+    foreach ($i in 1..4) { $deep = Join-Path $deep ('long ' + ('x' * 83)) }
+    [IO.Directory]::CreateDirectory($deep) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $deep 'notes.txt'), 'hello')
+    $result = & $Exe --scan $root | Out-String
+    Write-Output $result
+    if ($LASTEXITCODE -ne 0 -or $result -notmatch ' apparent=10 files=3 dirs=5 links=0 special=0 errors=0 skipped=0 duplicates=1 ') {
+        throw 'Incorrect extended-length path handling'
+    }
     foreach ($view in 'picker','map') {
         $png = Join-Path $work "$view.png"
         $options = @('--headless-render', $png, '--frames', '2')
@@ -29,5 +44,6 @@ try {
         }
     }
 } finally {
+    Pop-Location
     Remove-Item -LiteralPath $work -Recurse -Force
 }

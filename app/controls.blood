@@ -198,7 +198,7 @@ pub fn metrics(mut v: ui.View<Msg>, s: State, width: f32) {
         metric(mut v, "dirs", dirs, "Folders", pt)
         if counts.links > 0 && spare > 2.0 * gap + std.num.max(65.0, v.measure_text(links, font)) {
             divider(mut v, "sep3", 38.0)
-            metric(mut v, "links", links, "Symlinks", pt)
+            metric(mut v, "links", links, if std.os.windows() { "Links" } else { "Symlinks" }, pt)
         }
         v.space()
         disk_gauge(mut v, s, gauge)

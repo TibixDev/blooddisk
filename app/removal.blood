@@ -32,7 +32,8 @@ priv fn within(t: Tree, id: u64, folder: u64) -> bool {
 // the scan root, synthetic groups and special files have no removal actions.
 pub fn can_remove(s: State, id: u64) -> bool {
     id != 0 && id < s.tree.nodes.len() && id != s.folder &&
-        s.tree.nodes[id].kind != .Other && within(s.tree, id, s.folder)
+        s.tree.nodes[id].kind != .Other && within(s.tree, id, s.folder) &&
+        (!std.os.windows() || (s.tree.nodes[id].kind != .Link && s.tree.nodes[id].ino != 0))
 }
 
 pub fn complete_for_delete(t: Tree, id: u64) -> bool {
@@ -126,9 +127,10 @@ priv fn trash(path: str) -> str needs { std.sys.Process } {
 // Revalidate after confirmation, keeping the checked parent descriptor for
 // the whole operation. An empty error means the requested action succeeded.
 pub fn remove_item(t: Tree, request: Removal, stop: std.sync.Atomic<bool>, removed: std.sync.Atomic<u64>) -> str
-    needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, Win32 } {
     let id = request.id
     if id == 0 || id >= t.nodes.len() || t.nodes[id].kind == .Other { return "Cannot remove this item" }
+    if std.os.target() is .Windows { return windows_remove(t, request, stop, removed) }
     let branch = t.nodes[id].parent.to_u64()
     let parent = t.path(branch).to_str() ?? ""
     let path = t.path(id).to_str() ?? ""
@@ -167,7 +169,8 @@ pub fn finish_removal(mut s: State, request: Removal, move error: str, removed: 
         if removed == 0 { s.notice = move error; return }
         s.notice = "${grouped(removed)} deleted  ·  $error"
     } else {
-        s.feedback = if request.kind == .Trash { "Moved to Trash" } else { "Deleted permanently" }
+        s.feedback = if request.kind == .Permanent { "Deleted permanently" }
+            else if std.os.windows() { "Moved to the Recycle Bin" } else { "Moved to Trash" }
     }
     s.branch = s.tree.nodes[request.id].parent.to_u64()
     s.target = s.tree.path(s.branch).to_str() ?? ""

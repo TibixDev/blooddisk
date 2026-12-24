@@ -248,3 +248,72 @@ int32_t bd_win_reveal(const char *name, size_t len, int32_t folder) {
     free(path);
     return ok;
 }
+
+// Hold each checked directory open without FILE_SHARE_DELETE so it cannot
+// be replaced while removing its scanned children. A disposition request
+// operates on the checked handle itself and cannot remove a nonempty folder.
+int32_t bd_win_lock(const char *name, size_t len, uint64_t volume, uint64_t id,
+                    int32_t folder, int32_t removing, uint64_t *result) {
+    wchar_t *path = wide_path(name, len, NULL, 0, TRUE);
+    if (!path) return ERROR_INVALID_NAME;
+    HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES | (removing ? DELETE : 0),
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD code = GetLastError();
+    free(path);
+    if (h == INVALID_HANDLE_VALUE) return (int32_t)code;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info)) code = GetLastError();
+    else if (!id || volume != info.dwVolumeSerialNumber || id != file_id(&info) ||
+             !!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != !!folder ||
+             (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) code = ERROR_NOT_FOUND;
+    else {
+        *result = (uintptr_t)h;
+        return 0;
+    }
+    CloseHandle(h);
+    return (int32_t)code;
+}
+
+void bd_win_unlock(uint64_t handle) { CloseHandle((HANDLE)(uintptr_t)handle); }
+
+int32_t bd_win_erase(uint64_t handle) {
+    FILE_DISPOSITION_INFO action = { TRUE };
+    if (SetFileInformationByHandle((HANDLE)(uintptr_t)handle, FileDispositionInfo, &action, sizeof(action))) return 0;
+    return (int32_t)GetLastError();
+}
+
+// Ask the source folder for a recycle operation with an explicit destination.
+// Never substitute DeleteItem or a file disposition when recycling fails.
+int32_t bd_win_recycle(const char *name, size_t len, uint64_t volume, uint64_t id, int32_t folder) {
+    wchar_t *path = wide_path(name, len, NULL, 0, FALSE);
+    if (!path) return ERROR_INVALID_NAME;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(hr)) { free(path); return ERROR_NOT_SUPPORTED; }
+    IShellItem *item = NULL, *parent = NULL, *bin = NULL, *moved = NULL;
+    ITransferSource *source = NULL;
+    hr = SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)&item);
+    if (SUCCEEDED(hr)) hr = IShellItem_GetParent(item, &parent);
+    if (SUCCEEDED(hr)) hr = IShellItem_BindToHandler(parent, NULL, &BHID_Transfer,
+                                                     &IID_ITransferSource, (void **)&source);
+    if (SUCCEEDED(hr)) hr = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT,
+                                                NULL, &IID_IShellItem, (void **)&bin);
+    int32_t code = ERROR_NOT_SUPPORTED;
+    if (SUCCEEDED(hr)) {
+        uint64_t handle = 0;
+        code = bd_win_lock(name, len, volume, id, folder, 0, &handle);
+        if (!code) {
+            bd_win_unlock(handle);
+            hr = ITransferSource_RecycleItem(source, item, bin, TSF_NORMAL, &moved);
+            if (FAILED(hr) || !moved) code = ERROR_NOT_SUPPORTED;
+        }
+    }
+    if (moved) IShellItem_Release(moved);
+    if (bin) IShellItem_Release(bin);
+    if (source) ITransferSource_Release(source);
+    if (parent) IShellItem_Release(parent);
+    if (item) IShellItem_Release(item);
+    free(path);
+    CoUninitialize();
+    return code;
+}

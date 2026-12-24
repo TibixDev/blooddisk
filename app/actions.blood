@@ -107,7 +107,12 @@ pub fn popup_action(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Pro
                 s.popup = .Closed
                 reveal(mut s, id)
             } else if msg is .AskRemove(kind) && can_remove(s, id) {
-                if kind == .Permanent && !complete_for_delete(s.tree, id) {
+                if std.os.windows() && s.tree.folder(id).links > 0 {
+                    s.popup = .Closed
+                    s.notice = REPARSE_WARNING
+                    return
+                }
+                if (kind == .Permanent || std.os.windows()) && !complete_for_delete(s.tree, id) {
                     s.popup = .Closed
                     s.notice = INCOMPLETE_DELETE
                     return

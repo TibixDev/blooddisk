@@ -284,6 +284,8 @@ priv fn windows_listing(handle: u64, stop: std.sync.Atomic<bool>, meter: Meter) 
         out.entries.push(Found {
             disk: entry.disk, apparent: if kind == .Directory { 0 } else { entry.size }
             offset: out.names.len(), ino: entry.id, length: length.to_u16(), kind
+            // The record has an ID but no link count. Track every possible
+            // owner so branch refreshes can reconcile links across folders.
             shared: kind != .Directory && entry.id != 0
         })
         out.names.push_bytes(name[0..length.to_u64()])
