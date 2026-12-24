@@ -1,0 +1,16 @@
+name: Measure Windows Preview 1
+on:
+  push:
+    branches: [bench/windows-preview-1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: ./tools/windows-bench/run.ps1
