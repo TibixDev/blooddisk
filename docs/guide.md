@@ -44,6 +44,11 @@ The treemap and the list show the same folder.
 The largest items appear first in the list.
 When you move the pointer over a row, BloodDisk highlights the related tile or its parent folder.
 
+BloodDisk keeps the scan results in memory until you replace them or close the application.
+You can open folders and search these results without a new scan.
+If another application changes a file, press **F5** to update the results.
+BloodDisk saves no [scan results on disk](../performance.md#what-the-applications-cache).
+
 ![BloodDisk shows a treemap of /usr/share, a list of folders and one error in the status bar.](blooddisk.png)
 
 - To open a folder, select it in the treemap or the list.

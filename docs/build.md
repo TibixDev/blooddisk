@@ -86,7 +86,7 @@ The window test uses Vulkan and can run without a display.
 To publish a release, set the same version in [the application](../app/package.blood) and [the build tools](../tools/package.blood).
 Add the release notes to `docs/releases/<version>.md`.
 After the checks pass on `main`, push a tag with the prefix `v` and that version.
-For example, the tag for version `0.2.0` is `v0.2.0`.
+For example, the tag for version `0.3.0` is `v0.3.0`.
 The release job publishes the tested archive and its checksum on GitHub.
 
 ### Icons

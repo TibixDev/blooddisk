@@ -1,6 +1,6 @@
 Package {
     name: "blooddisk"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "blooddisk.main"
     deps: [
         Dep { name: "svg" }

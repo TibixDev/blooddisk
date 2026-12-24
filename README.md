@@ -16,8 +16,8 @@ Scan a drive or folder to see its contents as a treemap.
 The larger the tile, the more space the file or folder uses.
 You can open subfolders, search by name and list the largest files without a new scan.
 
-In a [warm-cache test on a 1 TB drive](performance.md), BloodDisk scanned 4.3 million items and displayed the map in **2.22 seconds**.
-The same task took Filelight 4.25 seconds and QDirStat 21.82 seconds.
+In a [test on a 1 TB NVMe drive](performance.md) with a warm Linux cache, BloodDisk scanned **4.3 million items in 1.70 seconds** from the command line.
+From launch to the first map, BloodDisk took **2.08 seconds**, Filelight 4.30 seconds and QDirStat 21.69 seconds.
 
 ![The treemap shows that the oxygen folder uses 24.8% of the space in /usr/share/icons.](docs/treemap.png)
 

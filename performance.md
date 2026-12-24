@@ -12,13 +12,13 @@ It included startup, the scan and the initial display.
 
 | Application | Median | Fastest run | Slowest run |
 | --- | ---: | ---: | ---: |
-| BloodDisk 0.2.0 | **2.22 s** | 2.19 s | 2.27 s |
-| KDE Filelight 26.12.0 | 4.25 s | 4.09 s | 4.30 s |
-| QDirStat 2.0 | 21.82 s | 21.51 s | 22.10 s |
+| BloodDisk 0.3.0 | **2.08 s** | 2.00 s | 2.32 s |
+| KDE Filelight 26.12.0 | 4.30 s | 4.12 s | 4.39 s |
+| QDirStat 2.0 | 21.69 s | 21.42 s | 22.06 s |
 
 Each application ran six times with a warm file system cache.
-On this system, Filelight took 1.9 times as long as BloodDisk to display the first map.
-QDirStat took 9.8 times as long.
+On this system, Filelight took 2.1 times as long as BloodDisk to display the first map.
+QDirStat took 10.4 times as long.
 
 The applications differ in how they count items and how much detail they show.
 QDirStat draws more individual tiles than BloodDisk. Filelight draws a radial map.
@@ -30,9 +30,9 @@ The scan time in the BloodDisk status bar excludes startup and drawing.
 
 | Application | 1 | 2 | 3 | 4 | 5 | 6 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| BloodDisk | 2,272 | 2,229 | 2,201 | 2,254 | 2,194 | 2,210 |
-| Filelight | 4,090 | 4,240 | 4,296 | 4,265 | 4,150 | 4,282 |
-| QDirStat | 21,625 | 21,510 | 21,842 | 21,795 | 21,896 | 22,096 |
+| BloodDisk | 2,043 | 2,325 | 2,182 | 1,996 | 2,028 | 2,114 |
+| Filelight | 4,286 | 4,151 | 4,395 | 4,387 | 4,125 | 4,318 |
+| QDirStat | 22,058 | 21,734 | 21,639 | 21,653 | 21,794 | 21,420 |
 
 The table shows each time to the nearest millisecond. The median uses the original measurements.
 
@@ -75,6 +75,68 @@ Different folders, themes or window sizes can require different coordinates.
 The storage device, cache contents, folder structure and graphics driver can change the results.
 The first scan after a restart can take longer.
 
+## What the applications cache
+
+Each run started a new process. This excluded results held in application memory.
+Linux could still reuse [directory entries and inodes](https://docs.kernel.org/filesystems/vfs.html#directory-entry-cache-dcache) across processes.
+
+- **BloodDisk** keeps the current tree in memory. Navigation, search and the largest files list use this tree. **F5** reads the original folder again. After a deletion, BloodDisk scans the parent folder and updates that branch. It writes no scan results to disk.
+- **Filelight 26.12.0** can [reuse a complete tree or a scanned branch](https://github.com/KDE/filelight/blob/v26.12.0/src/scan.cpp#L101-L165) in the same process. A [rescan clears the relevant results](https://github.com/KDE/filelight/blob/v26.12.0/src/mainContext.cpp#L143-L165).
+- **QDirStat 2.0** can [save and load a scan](https://github.com/shundhammer/qdirstat/blob/2.0/doc/QDirStat-for-Servers.md). During a scan, it can [read a `.qdirstat.cache.gz` file](https://github.com/shundhammer/qdirstat/blob/2.0/src/DirReadJob.cpp#L291-L303) if the [folder path matches](https://github.com/shundhammer/qdirstat/blob/2.0/src/DirReadJob.cpp#L457-L480). The test account found no such file on the volume.
+
+## BloodDisk scan time and memory use
+
+BloodDisk 0.3.0 scanned 4,302,539 items in **1.70 seconds** from the command line.
+That is **2.53 million items per second**. The `--scan` timer excludes application startup and drawing.
+The NVMe read counter did not change during these scans. Linux had the metadata in memory.
+BloodDisk still requested metadata for each entry.
+
+The tree and file names used **296 MiB** of memory.
+This included 4,302,540 entries at 48 bytes each, 409,572 folder records at 24 bytes each and 93,885,446 bytes of names.
+Both counts include the scan root.
+The command-line process used **377 MiB** of memory at its peak, including spare capacity and temporary work buffers.
+The desktop application also needs memory for the display. A repeat scan can keep the previous tree in memory until the new scan finishes.
+
+With the tree in memory, BloodDisk took **1.23 ms** to find the 256 largest files on the volume.
+
+<details>
+<summary>How the scan, memory and lookup measurements changed in 0.3.0</summary>
+
+| Measurement | 0.2.0 | 0.3.0 |
+| --- | ---: | ---: |
+| Scan of the 1 TB volume | 1,895 ms | 1,698 ms |
+| Peak resident memory during the scan | 455 MiB | 377 MiB |
+| Tree and file names | 352 MiB | 296 MiB |
+| Lookup of the 256 largest files | 17.64 ms | 1.23 ms |
+
+The command-line test used the published 0.2.0 Linux binary and a local build of 0.3.0.
+After one warm-up per version, the test ran six pairs of scans and alternated the order of the two versions.
+The table gives the median scan time and the median peak resident memory for each version.
+The tree sizes count the bytes in the records and names, excluding unused capacity.
+
+The lookup test ran both algorithms on the same 0.3.0 tree, with **On disk** selected and no name filter.
+After one warm-up, the test measured each algorithm ten times and checked that both returned the same files in the same order.
+The times are medians. They exclude the scan and the time to draw the list.
+
+</details>
+
+## Effect of the Linux cache
+
+Each of seven trials started a new Linux virtual machine with 12 virtual CPUs and 2 GiB of RAM.
+Each trial ran two scans in separate processes on the same read-only ext4 volume.
+The test tree contained 200,000 empty files in 20,200 folders.
+The test measured scan time with `--scan` and counted sectors read from the guest's block device.
+
+| Scan | Median scan time | Data read from the virtual disk |
+| --- | ---: | ---: |
+| First scan after boot | 561 ms | 132.6 MiB |
+| Repeat scan | 79 ms | 0 bytes |
+
+The first scan took 7.1 times as long as the repeat scan.
+The guest's [reclaimable slab memory](https://docs.kernel.org/filesystems/proc.html) (`SReclaimable`) grew by a median of 267 MiB during the first scan.
+Linux can reclaim this memory when other programs need it.
+These results apply to the test tree. They do not predict the first scan time on the 1 TB drive.
+
 ## Scan results
 
 BloodDisk counted 4,302,539 items. It read file metadata to calculate sizes.
@@ -107,7 +169,7 @@ Compare [`disk` and `apparent`](docs/guide.md#command-line) with the first and s
 
 ## How BloodDisk processes a scan
 
-- The [scanner](app/scan.blood) reads file metadata with the Linux `statx` system call. Multiple workers can read entries from the same large folder.
-- BloodDisk stores file names in one buffer and entries in a flat array. It reads the array in reverse order to calculate folder totals.
-- The [file list](app/model.blood) uses the scan results for each search. A min-heap keeps up to 256 of the largest files that match the filter.
+- The [scanner](app/scan.blood) opens the scan root once and opens subfolders relative to it. Workers read directory entries with [`getdents64`](https://man7.org/linux/man-pages/man2/getdents.2.html) and metadata with [`statx`](https://man7.org/linux/man-pages/man2/statx.2.html). Multiple workers can read entries from the same large folder.
+- Workers can read the next batch of folders while BloodDisk merges the previous batch in order. BloodDisk stores file names in one buffer and entries in a flat array. Only folders need child ranges and counts.
+- The [file list](app/model.blood) keeps up to 256 of the largest files that match the filter. Once the list is full, a folder smaller than the last file on the list cannot contain a larger file. BloodDisk can skip that folder.
 - The [treemap](app/treemap.blood) shows up to 24 individual entries at the first level and 20 per folder at the second level.
