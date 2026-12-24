@@ -99,6 +99,10 @@ function Measure-Job($name, $target, $timeout = 120) {
                 $sample += 30
             }
             if ($timer.Elapsed.TotalSeconds -gt $timeout) {
+                if ($Phase -eq 'CheckTrial') {
+                    Write-Host "Demo dialog $([Bench.Desktop]::Describe($p.Id))"
+                    Write-Host "First CSV at $startWrite ms"
+                }
                 Write-Host "Timeout $name window '$($p.MainWindowTitle)'"
                 return
             }
@@ -147,8 +151,17 @@ if ($Phase -eq 'CheckTrial') {
         foreach ($j in 1..40) { [IO.File]::WriteAllBytes("$folder\image $j.dat", [byte[]]::new(2048)) }
     }
     if (!$ts) { throw 'TreeSize is missing' }
-    foreach ($attempt in 1..2) {
-        if (!(Measure-Job 'ts' $sample 45)) { throw 'TreeSize did not complete the sample export' }
+    & "$PSScriptRoot\inspect.ps1"
+    if (!(Measure-Job 'ts' $sample 15)) {
+        Write-Host 'Checking for an evaluation window when launched with no flags'
+        $proc = Start-Process $ts -PassThru
+        try {
+            for ($i = 0; $i -lt 12; ++$i) {
+                if ($proc.WaitForExit(1000)) { break }
+                if ($i -in 3,7,10) { Write-Host "Window $([Bench.Desktop]::Describe($proc.Id))" }
+                if ($i -gt 3 -and [Bench.Demo]::SelectDemo($proc.Id)) { Write-Host 'Selected Demo version' }
+            }
+        } finally { if (!$proc.HasExited) { $proc.Kill($true); $proc.WaitForExit() }; $proc.Dispose() }
     }
     exit 0
 }

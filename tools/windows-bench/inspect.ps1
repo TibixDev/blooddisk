@@ -28,7 +28,7 @@ Add-Type -Name Desktop -Namespace Bench -MemberDefinition @'
                 buf.Clear();
                 SendMessageTimeout(h,13,(IntPtr)256,buf,2,100,out count);
                 string t=buf.ToString();
-                if(t.Length>0 && System.Text.RegularExpressions.Regex.IsMatch(t,@"(?i)trial|test|start|evaluate|trial|cancel|next|free|buy|Activate|OK|personal|demo|select|open|sec|\btime\b|scan |\btrial\b|disk|volume|%|files|folders|error|update|continue|evaluation|license"))sb.AppendLine("  "+kind+" "+t);
+                if(t.Length>0 && !kind.Contains("EDIT")) sb.AppendLine("  "+kind+" "+t);
                 return true;
             },IntPtr.Zero);
             return true;
@@ -36,16 +36,3 @@ Add-Type -Name Desktop -Namespace Bench -MemberDefinition @'
         return sb.ToString();
     }
 '@
-foreach ($name in $apps) {
-    $psi = [Diagnostics.ProcessStartInfo]::new()
-    $psi.UseShellExecute = $false
-    $psi.FileName = Get-Variable $name -ValueOnly
-    # Inspect the edition selector before requesting a scan.
-    $proc = [Diagnostics.Process]::Start($psi)
-    try {
-        foreach ($delay in 900,4500) {
-            if ($proc.WaitForExit($delay)) { Write-Host "Exited $name $($proc.ExitCode)"; break }
-            Write-Host "$name $([Bench.Desktop]::Describe($proc.Id))"
-        }
-    } finally { if (!$proc.HasExited) { $proc.Kill($true); $proc.WaitForExit() }; $proc.Dispose() }
-}
