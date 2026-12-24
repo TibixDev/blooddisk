@@ -2,7 +2,7 @@
 
 [Windows guide](windows.md) · [Raw timings](ntfs-results.csv) · [Measurement script](../tools/ntfs/measure.ps1)
 
-The latest BloodDisk development build took less time than WizTree 4.35 in **all 12 repeat scans**.
+[BloodDisk for Windows Preview 2](https://github.com/TibixDev/blooddisk/releases/tag/windows-preview-2) took less time than WizTree 4.35 in **all 12 repeat scans**.
 On the 1 TB virtual drive, the median was **11.25 seconds** for BloodDisk and **15.23 seconds** for WizTree.
 BloodDisk used **26% less time** and **73% less peak memory**.
 
@@ -14,7 +14,7 @@ In each initial pair, the second program took less time. These results cannot es
 Each time is the median of six separate processes, from launch to exit. Lower is better.
 The test alternated which program ran first. Both programs had administrator rights.
 
-**[Build b86ac53](https://github.com/TibixDev/blooddisk/commit/b86ac53)** · WizTree ran first in the initial pair.
+**[Preview 2 executable](https://github.com/TibixDev/blooddisk/commit/b86ac53)** · WizTree ran first in the initial pair.
 
 | Drive | BloodDisk | WizTree | CSV first seen | BloodDisk peak | WizTree peak |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -34,7 +34,7 @@ Compare the two programs in the same row. The tests cannot isolate the effect of
 In a [separate test of Preview 1](https://github.com/TibixDev/blooddisk/blob/bench/windows-preview-1/tools/windows-bench/README.md#1-tb-virtual-drive),
 the directory scanner took 39.73 seconds on the first scan and 5.54 seconds on repeat scans of the same synthetic workload.
 The MFT path can take longer than a directory walk when Windows already has directory information in memory.
-Use [the scanner switch](windows.md#fast-ntfs-scans-in-the-development-build) to compare the two methods on your drive.
+Use [the scanner switch](windows.md#fast-ntfs-scans) to compare the two methods on your drive.
 
 ## Initial pair
 

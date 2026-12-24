@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/TibixDev/blooddisk/releases/latest/download/blooddisk-linux-x86_64.tar.gz">Download for Linux</a> ·
-  <a href="https://github.com/TibixDev/blooddisk/releases/download/windows-preview-1/blooddisk-windows-x86_64.zip">Windows preview</a> ·
+  <a href="https://github.com/TibixDev/blooddisk/releases/download/windows-preview-2/blooddisk-windows-x86_64.zip">Windows Preview 2</a> ·
   <a href="https://github.com/TibixDev/blooddisk/releases">Releases</a> ·
   <a href="docs/guide.md">User guide</a> ·
   <a href="performance.md">Performance</a>
@@ -24,15 +24,17 @@ From launch to the first map, BloodDisk took **2.08 seconds**, Filelight 4.30 se
 
 ## Get BloodDisk
 
-### Windows preview
+### Windows Preview 2
 
-1. Download the [Windows ZIP](https://github.com/TibixDev/blooddisk/releases/download/windows-preview-1/blooddisk-windows-x86_64.zip) for 64-bit Windows 10 or 11.
+1. Download the [Windows ZIP](https://github.com/TibixDev/blooddisk/releases/download/windows-preview-2/blooddisk-windows-x86_64.zip) for 64-bit Windows 10 or 11.
 2. Select **Extract All** in File Explorer.
-3. Open the extracted folder and double-click `BloodDisk.exe`.
+3. Open the extracted folder. Double-click `BloodDisk.exe` to scan as a standard user.
 
-This preview is unsigned. Windows can show a warning about the publisher.
-See the [Windows guide](docs/windows.md) for requirements, file actions and known limits.
-The [development build](docs/windows.md#fast-ntfs-scans-in-the-development-build) adds direct NTFS scans for whole drives.
+For a [fast NTFS scan](docs/windows.md#fast-ntfs-scans), right-click `BloodDisk.exe` and select **Run as administrator**.
+Select a whole drive such as `C:\` and select **Scan here**.
+
+This preview is unsigned. Windows can show a publisher warning.
+See the [release notes and checksum](https://github.com/TibixDev/blooddisk/releases/tag/windows-preview-2) or the [Windows benchmarks](docs/ntfs-performance.md).
 
 ### Linux
 
