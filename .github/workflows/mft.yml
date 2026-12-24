@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  layout:
+  records:
     runs-on: windows-2025
     timeout-minutes: 8
     steps:
@@ -13,7 +13,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          clang -O3 tools/layout-probe.c -o probe.exe
+          clang -O3 tools/mft-probe.c -o probe.exe
           if ($LASTEXITCODE) { throw 'Failed to build' }
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\layout"
           $file = "$dir\blooddisk-layout-unique-file.bin"
