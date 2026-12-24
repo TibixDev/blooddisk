@@ -1,0 +1,158 @@
+namespace blooddisk
+
+// Win32 owns only the system handles and the reusable kernel directory
+// buffer. Paths and file names cross this boundary as length-delimited UTF-8.
+@derive(Copy)
+@repr(C)
+pub struct WinDirectory {
+    pub handle: u64 = 0
+    pub volume: u64 = 0
+    pub id: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+pub struct WinEntry {
+    pub id: u64 = 0
+    pub disk: u64 = 0
+    pub size: u64 = 0
+    pub attributes: u32 = 0
+}
+
+pub shareable extern service Win32 {
+    @target(os: "windows") fn open(root: [u8], relative: [u8], mut dir: WinDirectory) -> i32 = "bd_win_open"
+    @target(os: "windows") fn next(handle: u64, mut entry: WinEntry, mut name: [u8]) -> i32 = "bd_win_next"
+    @target(os: "windows") fn close(handle: u64) = "bd_win_close"
+    @target(os: "windows") fn drives() -> u32 = "bd_win_drives"
+    @target(os: "windows") fn drive(root: [u8], mut label: [u8]) -> i32 = "bd_win_drive"
+    @target(os: "windows") fn space(path: [u8], mut total: u64, mut free: u64, mut available: u64) -> i32 = "bd_win_space"
+    @target(os: "windows") fn choose(path: [u8], mut output: [u8]) -> i32 = "bd_win_choose"
+    @target(os: "windows") fn reveal(path: [u8], folder: i32) -> i32 = "bd_win_reveal"
+    @target(os: "windows") fn progress(value: i32) = "bd_win_progress"
+    @target(os: "windows") fn lock(path: [u8], volume: u64, id: u64, folder: i32, removing: i32, mut handle: u64) -> i32 = "bd_win_lock"
+    @target(os: "windows") fn unlock(handle: u64) = "bd_win_unlock"
+    @target(os: "windows") fn erase(handle: u64) -> i32 = "bd_win_erase"
+    @target(os: "windows") fn recycle(path: [u8], volume: u64, id: u64, folder: i32) -> i32 = "bd_win_recycle"
+}
+
+pub fn windows_volumes() -> Vec<Volume> needs { Win32 } {
+    let volumes: Vec<Volume> = []
+    let mask = Win32.drives()
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for i in 0..26u64 {
+        if (mask & (1u32 << i.to_u32())) == 0 { continue }
+        let letter = letters[i..i+1]
+        let root = "$letter:\\"
+        let label: [u8; 1024] = [0u8; 1024]
+        let kind = Win32.drive(root, mut label)
+        // Skip unavailable drives and mapped shares. A network server
+        // should never hold up the initial display of the picker.
+        if kind != 2 && kind != 3 && kind != 6 { continue }
+        let end = std.bytes.find_byte(label, 0, 1024, 0)
+        let name = if end > 0 { std.text.from_utf8_lossy(label[0..end]) }
+            else if kind == 2 { "Removable drive" } else { "Local disk" }
+        volumes.push(Volume {
+            path: move root, name: move name, device: "$letter:", fs: "", whole: true
+            glyph: if kind == 2 { .Usb } else { .Disk }
+        })
+    }
+    move volumes
+}
+
+pub fn windows_space(path: str) -> Capacity needs { Win32 } {
+    let total: u64 = 0
+    let free: u64 = 0
+    let available: u64 = 0
+    if Win32.space(path, mut total, mut free, mut available) == 0 || free > total {
+        return Capacity {}
+    }
+    Capacity { total, used: total - free, available }
+}
+
+pub fn windows_choose(mut s: State) needs { std.sys.Fs, Win32 } {
+    let output = std.bytes.Bytes.zeroed(131072)
+    let buffer = output.slice_mut(0, 131072)
+    let n = Win32.choose(s.picker.path, mut buffer)
+    if n < 0 { s.notice = "Could not open the folder picker"; return }
+    if n == 0 { return }
+    let path = std.text.from_utf8_lossy(buffer[0..n.to_u64()])
+    browse(mut s.picker, move path)
+}
+
+pub fn windows_reveal(mut s: State, id: u64) needs { Win32 } {
+    let path = s.tree.path(id).to_str() ?? ""
+    let folder: i32 = if s.tree.nodes[id].kind == .Directory { 1 } else { 0 }
+    if path.is_empty() || Win32.reveal(path, folder) == 0 {
+        s.notice = "Could not show this item in File Explorer"
+    }
+}
+
+pub fn windows_progress(value: i32) needs { Win32 } {
+    Win32.progress(value)
+}
+
+priv fn erase_scanned(t: Tree, id: u64, stop: std.sync.Atomic<bool>, removed: std.sync.Atomic<u64>)
+    -> i32 needs { Win32 } {
+    if stop.load(.Relaxed) { return 995 }
+    let node = t.nodes[id]
+    let handle: u64 = 0
+    let folder: i32 = if node.kind == .Directory { 1 } else { 0 }
+    let code = Win32.lock(t.path(id), t.device, node.ino, folder, 1, mut handle)
+    if code != 0 { return code }
+    defer Win32.unlock(handle)
+    if node.kind == .Directory {
+        let contents = t.folder(id)
+        for child in contents.first.to_u64()..contents.end.to_u64() {
+            let failure = erase_scanned(t, child, stop, removed)
+            if failure != 0 { return failure }
+        }
+    }
+    if stop.load(.Relaxed) { return 995 }
+    let result = Win32.erase(handle)
+    if result == 0 { let _ = removed.fetch_add(1, .Relaxed) }
+    result
+}
+
+pub fn windows_remove(t: Tree, request: Removal, stop: std.sync.Atomic<bool>, removed: std.sync.Atomic<u64>)
+    -> str needs { Win32 } {
+    let id = request.id
+    let node = t.nodes[id]
+    if node.kind == .Link || t.folder(id).links > 0 { return REPARSE_WARNING }
+    if !complete_for_delete(t, id) { return INCOMPLETE_DELETE }
+    if stop.load(.Relaxed) { return "Deletion stopped" }
+    let parent = node.parent.to_u64()
+    let guard: u64 = 0
+    let code = Win32.lock(t.path(parent), t.device, t.nodes[parent].ino, 1, 0, mut guard)
+    if code != 0 { return windows_error(code) }
+    defer Win32.unlock(guard)
+    if request.kind == .Trash {
+        let folder: i32 = if node.kind == .Directory { 1 } else { 0 }
+        let result = Win32.recycle(t.path(id), t.device, node.ino, folder)
+        if result == 50 { return "Could not move this item to the Recycle Bin" }
+        if result != 0 { return windows_error(result) }
+        return ""
+    }
+    let result = erase_scanned(t, id, stop, removed)
+    if result != 0 { return windows_error(result) }
+    ""
+}
+
+pub const REPARSE_WARNING: str = "This folder contains a link, junction or cloud placeholder. Use File Explorer to remove it."
+
+pub fn windows_error(code: i32) -> str {
+    match code {
+        2 | 3 => "Folder not found"
+        5 => "Permission denied"
+        15 | 21 => "Drive unavailable"
+        32 => "Item in use"
+        50 => "Unsupported file system"
+        87 | 123 => "Invalid path"
+        145 => "Folder is no longer empty"
+        206 => "Path too long"
+        267 => "Expected a folder"
+        995 => "Deletion stopped"
+        1168 => "Item changed. Press F5 to rescan."
+        1920 => "Cannot open a reparse point"
+        _ => "Windows error $code"
+    }
+}

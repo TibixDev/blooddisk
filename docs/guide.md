@@ -1,6 +1,6 @@
 # User guide
 
-[BloodDisk](../README.md) · [Build guide](build.md) · [Performance](../performance.md)
+[BloodDisk](../README.md) · [Windows preview](windows.md) · [Linux build guide](build.md) · [Performance](../performance.md)
 
 ## Start a scan
 
@@ -16,7 +16,8 @@
 **New scan** opens the location list again.
 If you connected a disk, press **F5** to update the list.
 
-BloodDisk shows local volumes that Linux has mounted.
+On Windows, the list shows available local drives with drive letters.
+On Linux, BloodDisk shows mounted local volumes.
 It does not mount disks.
 Btrfs subvolumes on the same device share a capacity gauge.
 You can select each subvolume separately.
@@ -35,7 +36,7 @@ The item count and the space on disk change as BloodDisk reads the folders.
 | Other scans | Number of folders that BloodDisk has found so far |
 
 When BloodDisk finds more folders, the progress bar can move back.
-On KDE Plasma, the Task Manager can also show the progress.
+The Windows taskbar and the KDE Plasma Task Manager can also show the progress.
 The progress bar in BloodDisk works without a session bus.
 
 ## Read the results
@@ -61,7 +62,7 @@ BloodDisk saves no [scan results on disk](../performance.md#what-the-application
 
 | Control | What BloodDisk shows |
 | --- | --- |
-| **On disk** | The space that the file system allocates in 512-byte blocks, including blocks for folders. |
+| **On disk** | The space that the file system reports as allocated. Linux includes blocks for folders. |
 | **Apparent** | The sum of the logical file sizes. This value excludes folder metadata. |
 | Free space gauge | The space available to your account and the total capacity of the volume. |
 
@@ -78,7 +79,7 @@ On a composefs system with a mounted `/sysroot`, **System disk** shows the capac
 2. Press **Ctrl+F**.
 3. Enter part of the file name.
 4. Right-click the file.
-5. Select **Open in file manager**.
+5. Select **Open in File Explorer** on Windows or **Open in file manager** on Linux.
 
 **Largest files** shows up to 256 files that match the filter.
 Each row includes the parent folder. A page contains up to 64 rows.
@@ -86,7 +87,7 @@ The file manager selects the file if it can. Otherwise, it opens the parent fold
 
 **Show in folder** uses the current selection.
 The context menu uses the item under the pointer.
-For a folder, **Open in file manager** opens that folder.
+For a folder, the command opens that folder.
 **Copy path** copies the full path of a file, folder or breadcrumb.
 
 ### Scan errors
@@ -104,15 +105,20 @@ If a file has hard links, BloodDisk counts each name.
 It adds the file size to the total only for the first name it finds.
 The folder count excludes the folder where the scan started.
 
-BloodDisk keeps the original bytes of each file name.
+On Linux, BloodDisk keeps the original bytes of each file name.
 It can show replacement characters for names that contain invalid UTF-8.
 These paths and the **Other items** group have no context menu.
 
 ## Remove an item
 
 > [!CAUTION]
-> **Delete permanently…** bypasses the Trash. You cannot undo this action.
+> **Delete permanently…** bypasses the Trash or Recycle Bin. You cannot undo this action.
 > If you stop the operation, BloodDisk cannot restore the items that it already deleted.
+
+On Windows, use **Move to the Recycle Bin…** for recoverable removal.
+The [Windows guide](windows.md#file-actions) explains which items you can remove.
+
+On Linux, use the following procedure.
 
 1. Right-click a file, folder or symbolic link.
 2. Select **Move to Trash…** or **Delete permanently…**.
@@ -162,6 +168,8 @@ If you cancel a repeat scan, BloodDisk keeps the previous results.
 
 ## Command line
 
+These examples use Linux. See the [PowerShell example](windows.md#scan-results) for Windows.
+
 To open the application with the icons folder, run `./blooddisk /usr/share/icons`.
 To print the totals without a window, run this command.
 
@@ -183,7 +191,7 @@ The output contains one line of `key=value` fields.
 | --- | --- |
 | `disk` | Allocated space in bytes |
 | `apparent` | Apparent size in bytes |
-| `files`, `dirs`, `links`, `special` | Counts of files, subfolders, symbolic links and special files |
+| `files`, `dirs`, `links`, `special` | Counts of files, subfolders, links and special files |
 | `errors` | Number of read errors |
 | `skipped` | Number of entries on other devices and repeated folders that BloodDisk skipped |
 | `duplicates` | Number of additional hard links to items that BloodDisk already counted |

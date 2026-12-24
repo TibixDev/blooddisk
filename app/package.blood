@@ -8,7 +8,11 @@ Package {
         Dep { name: "ui.app", allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["statvfs", "sd_bus_open_user", "sd_bus_emit_signal", "sd_bus_flush", "sd_bus_flush_close_unref"]
+        symbols: ["statvfs", "sd_bus_open_user", "sd_bus_emit_signal", "sd_bus_flush", "sd_bus_flush_close_unref", "bd_win_*"]
         linux: Link { libs: ["systemd"] }
+        windows: Link {
+            c_sources: ["win32.c"]
+            libs: ["shell32", "ole32", "uuid", "user32"]
+        }
     }
 }

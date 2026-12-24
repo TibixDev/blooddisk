@@ -1,0 +1,85 @@
+--- a/win/shell_win.c
++++ b/win/shell_win.c
+@@ -25,6 +25,7 @@
+ #endif
+ #include <windows.h>
+ #include <objbase.h>
++#include <shellapi.h>
+ #include <dwmapi.h>
+ #include <imm.h>
+ #include <math.h>
+@@ -199,6 +200,11 @@
+     wc.style = CS_HREDRAW | CS_VREDRAW;
+     wc.lpfnWndProc = blood_win_wndproc;
+     wc.hInstance = GetModuleHandleW(NULL);
++    // Use the packaged application icon in the title bar and taskbar.
++    wchar_t exe[32768];
++    DWORD length = GetModuleFileNameW(NULL, exe, ARRAYSIZE(exe));
++    if (length && length < ARRAYSIZE(exe))
++        ExtractIconExW(exe, 0, &wc.hIcon, &wc.hIconSm, 1);
+     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
+     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
+     wc.lpszClassName = L"BloodUiWindowClass";
+@@ -1229,7 +1235,16 @@
+             s->mouse_tracked = false;
+             return 0;
+
+-        // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
++        case WM_XBUTTONDOWN:
++            (void)push_event_shell(s, (HostEvent){
++                .kind = EV_KEY, .mods = UI_MOD_OPT,
++                .a = HIWORD(wp) == XBUTTON1 ? 0xF702 : 0xF703, .t_ns = mono_ns(),
++            });
++            return TRUE;
++        case WM_XBUTTONUP:
++            return TRUE;
++
++        case WM_RBUTTONDOWN:
+         case WM_LBUTTONDOWN: {
+             SetCapture(hwnd);
+             float es = effective_scale(s);
+@@ -1237,7 +1252,7 @@
+             double y_pt = (double)win_lparam_y(lp) / (double)es;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_DOWN,
+-                .mods = win_current_mods(),
++                .mods = win_current_mods() | (msg == WM_RBUTTONDOWN ? (1u << 16) : 0u),
+                 .a = clamp_fp16(x_pt),
+                 .b = clamp_fp16(y_pt),
+                 .t_ns = mono_ns(),
+@@ -1245,6 +1260,7 @@
+             return 0;
+         }
+
++        case WM_RBUTTONUP:
+         case WM_LBUTTONUP: {
+             if (GetCapture() == hwnd) ReleaseCapture();
+             float es = effective_scale(s);
+@@ -1252,7 +1268,7 @@
+             double y_pt = (double)win_lparam_y(lp) / (double)es;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_UP,
+-                .mods = win_current_mods(),
++                .mods = win_current_mods() | (msg == WM_RBUTTONUP ? (1u << 16) : 0u),
+                 .a = clamp_fp16(x_pt),
+                 .b = clamp_fp16(y_pt),
+                 .t_ns = mono_ns(),
+@@ -1848,16 +1864,8 @@
+     memset(&ev, 0, sizeof(ev));
+     ev.t_ns = 1000000000uLL + (uint64_t)s->script_step * TICK_NS;
+     int step = s->script_step++;
+-    switch (step) {
+-        case 0: ev.kind = EV_MOVE; ev.a = (int32_t)(s->w_pt * 8u); ev.b = (int32_t)(s->h_pt * 8u); break;
+-        case 1: ev.kind = EV_KEY;  ev.a = UI_KEY_TAB; break;
+-        case 2: ev.kind = EV_KEY;  ev.a = UI_KEY_SPACE; break;
+-        case 3: ev.kind = EV_KEY;  ev.a = UI_KEY_RIGHT; break;
+-        case 4: ev.kind = EV_KEY;  ev.a = UI_KEY_DOWN; break;
+-        case 5: ev.kind = EV_TEXT; ev.b = 'a'; break;
+-        case 6: ev.kind = EV_KEY;  ev.mods = UI_MOD_CMD | UI_MOD_CTRL; ev.a = 'f'; break;
+-        default: ev.kind = step < s->script_len ? EV_TICK : EV_QUIT; break;
+-    }
++    // Capture the requested view without synthesizing navigation or clicks.
++    ev.kind = step < s->script_len ? EV_TICK : EV_QUIT;
+     ev_buf[0] = ev;
+     return 1uLL;
+ }

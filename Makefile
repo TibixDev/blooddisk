@@ -10,7 +10,7 @@ setup: pkg/.blooddisk-generated app/svg_sources.blood
 app/svg_sources.blood: tools/pack-icons $(wildcard assets/lucide/*.svg assets/marks/*.svg)
 	./tools/pack-icons
 
-pkg/.blooddisk-generated: tools/prepare tools/linux-input.patch tools/resize.patch tools/package.blood tools/package.lock
+pkg/.blooddisk-generated: tools/prepare tools/prepare-linux tools/linux-input.patch tools/resize.patch tools/package.blood tools/package.lock
 	./tools/prepare
 
 blooddisk: $(SOURCES) pkg/.blooddisk-generated

@@ -1,5 +1,13 @@
 namespace blooddisk
 
+pub fn is_root(path: str) -> bool {
+    std.path.is_root_in(std.path.host_flavor(), path)
+}
+
+pub fn parent_folder(path: str) -> str {
+    std.path.parent_in(std.path.host_flavor(), path) ?? path.clone()
+}
+
 pub struct Volume {
     pub path: str
     pub name: str
@@ -17,6 +25,7 @@ pub struct Location {
 
 pub struct Picker {
     pub visible: bool = false
+    pub dialog_requested: bool = false
     pub home: str = "/"
     pub downloads: str = ""
     pub path: str = ""
@@ -120,12 +129,13 @@ pub fn volume_groups(volumes: Vec<Volume>) -> Vec<Vec<u64>> {
     move groups
 }
 
-pub fn mounts() -> Vec<Volume> needs { std.sys.Fs } {
+pub fn mounts() -> Vec<Volume> needs { std.sys.Fs, Win32 } {
+    if std.os.target() is .Windows { return windows_volumes() }
     let text = std.sys.Fs.read_text("/proc/self/mountinfo") ?? ""
     parse_volumes(text)
 }
 
-pub fn disk_estimate(path: str) -> u64 needs { std.sys.Fs, Volumes } {
+pub fn disk_estimate(path: str) -> u64 needs { std.sys.Fs, Volumes, Win32 } {
     for v in mounts() {
         if v.whole && path == v.path { return capacity(path).used }
     }
@@ -161,7 +171,7 @@ priv fn load_directory(mut picker: Picker, move path: str, page: u64 = 0) needs 
     }
     for e in listing.entries {
         if e.kind != .Dir { continue }
-        if e.name.starts_with(".") {
+        if e.hidden || e.name.starts_with(".") {
             picker.has_hidden = true
             if !picker.hidden { continue }
         }
@@ -171,11 +181,11 @@ priv fn load_directory(mut picker: Picker, move path: str, page: u64 = 0) needs 
     if !picker.folders.is_empty() { picker.page = std.num.min(page, (picker.folders.len() - 1) / PAGE) }
 }
 
-pub fn show_picker(mut picker: Picker, move path: str) needs { std.sys.Fs, Volumes } {
+pub fn show_picker(mut picker: Picker, move path: str) needs { std.sys.Fs, Volumes, Win32 } {
     let page = if picker.visible && picker.path == path { picker.page } else { 0 }
     if !picker.visible { picker.back.clear(); picker.forward.clear() }
     picker.visible = true
-    let downloads = std.path.join(picker.home, "Downloads")
+    let downloads = std.path.join_in(std.path.host_flavor(), picker.home, "Downloads")
     picker.downloads = if std.sys.Fs.exists(downloads) ?? false { move downloads } else { "" }
     picker.volumes = mounts()
     picker.groups = volume_groups(picker.volumes)

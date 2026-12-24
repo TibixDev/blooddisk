@@ -10,7 +10,7 @@ test "mounted disk selection decodes names, filters virtual mounts and preserves
 }
 
 test "Linux reports available space and mounted volumes" {
-    provide { std.sys.Host, Volumes } {
+    provide { std.sys.Host, Volumes, Win32 } {
         let v = mounts()
         assert v.len() > 0
         let stats = capacity("/tmp")
@@ -91,7 +91,7 @@ test "picker history survives rereads and a new choice clears the forward path" 
 }
 
 test "picker history restores pages and clamps them after folders disappear" {
-    provide { std.sys.Host, Volumes } {
+    provide { std.sys.Host, Volumes, Win32 } {
         let tmp = std.r#test.TempDir.with_prefix("blooddisk-pages")?
         defer tmp.close_quiet()
         let root = tmp.path()
@@ -109,5 +109,31 @@ test "picker history restores pages and clamps them after folders disappear" {
         std.sys.Fs.remove_tree("$root/dir0")?
         history(mut p, false)
         assert p.path == root && p.page == 0
+    }
+}
+
+@target(os: "windows")
+test "Windows NTFS lists the test drive and browses a folder" {
+    provide { std.sys.Host, Volumes, Win32 } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-picker")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root\\Test folder")?
+        let picker = Picker { home: root.clone() }
+        show_picker(mut picker, root.clone())
+        assert picker.folders.len() == 1 && picker.folders[0] == "Test folder"
+        assert picker.error.is_empty() && !picker.volumes.is_empty()
+        let found = false
+        for drive in picker.volumes {
+            assert is_root(drive.path)
+            if root.starts_with(drive.path) && drive.space.total > 0 {
+                let dir = WinDirectory {}
+                assert Win32.open(drive.path, "", mut dir) == 0
+                Win32.close(dir.handle)
+                found = true
+            }
+        }
+        assert found && capacity(root).total > 0
+        assert parent_folder("$root\\Test folder") == root
     }
 }

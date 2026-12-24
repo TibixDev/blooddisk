@@ -46,9 +46,13 @@ priv fn popup_keys(mut v: ui.View<Msg>) {
     v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
 }
 
+priv fn trash_name() -> str {
+    if std.os.windows() { "the Recycle Bin" } else { "Trash" }
+}
+
 priv fn menu(mut v: ui.View<Msg>, s: State, id: u64, x: f32, y: f32) {
     let removable = can_remove(s, id)
-    let w: f32 = 232.0
+    let w: f32 = if std.os.windows() { 250.0 } else { 232.0 }
     let h: f32 = if removable { 195.0 } else { 120.0 }
     let inset = ui.Insets {
         left: std.num.clamp(x, 8.0, v.width() - w - 8.0)
@@ -65,11 +69,12 @@ priv fn menu(mut v: ui.View<Msg>, s: State, id: u64, x: f32, y: f32) {
                 else { file_label(mut v, "name", s.tree.label(id), w - 36.0, 12.0, ui.FACE_SEMIBOLD, MUTED) }
             }
             rule(mut v, "line")
-            menu_item(mut v, s, "open", .Open, "Open in file manager", false, .Reveal)
+            let open = if std.os.windows() { "Open in File Explorer" } else { "Open in file manager" }
+            menu_item(mut v, s, "open", .Open, open, false, .Reveal)
             menu_item(mut v, s, "copy", .Copy, "Copy path", false, .CopyPath)
             if removable {
                 rule(mut v, "removal")
-                menu_item(mut v, s, "trash", .Trash, "Move to Trash…", false, .AskRemove(.Trash))
+                menu_item(mut v, s, "trash", .Trash, "Move to ${trash_name()}…", false, .AskRemove(.Trash))
                 menu_item(mut v, s, "delete", .Shredder, "Delete permanently…", true, .AskRemove(.Permanent))
             }
         }
@@ -84,12 +89,12 @@ priv fn removal_detail(n: Node, count: u64, kind: RemovalKind) -> str {
             let contents = if count == 1 { "1 item" } else { "${grouped(count)} items" }
             return "This folder and $contents inside it will be deleted."
         }
-        if n.status == .Shared || n.status == .Duplicate { return "Other hard links to this file will remain." }
+        if (!std.os.windows() && n.status == .Shared) || n.status == .Duplicate { return "Other hard links to this file will remain." }
         return "This file will be deleted from its current location."
     }
-    if n.kind == .Directory { return "The folder and everything inside it will move to Trash." }
+    if n.kind == .Directory { return "The folder and its contents will move to ${trash_name()}." }
     if n.kind == .Link { return "Only the symbolic link will move to Trash." }
-    "You can restore this file from Trash."
+    "You can restore this file from ${trash_name()}."
 }
 
 priv fn confirmation(mut v: ui.View<Msg>, s: State, request: Removal, ready: bool) {
@@ -99,7 +104,7 @@ priv fn confirmation(mut v: ui.View<Msg>, s: State, request: Removal, ready: boo
     let path = current_path(s, id)
     let permanent = request.kind == .Permanent
     let glyph: Icon = if permanent { .Shredder } else { .Trash }
-    let verb = if permanent { "Delete permanently" } else { "Move to Trash" }
+    let verb = if permanent { "Delete permanently" } else { "Move to ${trash_name()}" }
     v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         let st = surface(mut v)
         v.col("confirm", ui.Box { w: .Fixed(462.0), pad: ui.Insets.all(22.0), gap: 16.0, style: st }) { mut v =>
@@ -122,7 +127,7 @@ priv fn confirmation(mut v: ui.View<Msg>, s: State, request: Removal, ready: boo
             v.col("details", ui.Box { gap: 5.0 }) { mut v =>
                 label(mut v, "what", removal_detail(n, s.tree.folder(id).items(), request.kind), 13.0, ui.FACE_REGULAR, INK)
                 if permanent {
-                    label(mut v, "warning", "This skips Trash and can’t be undone.", 13.0, ui.FACE_SEMIBOLD, WARNING)
+                    label(mut v, "warning", "This skips ${trash_name()} and can’t be undone.", 13.0, ui.FACE_SEMIBOLD, WARNING)
                 }
             }
             v.row("controls", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
