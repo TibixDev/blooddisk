@@ -1,8 +1,8 @@
 # Use only a fresh GitHub-hosted Windows VM. No raw file listings leave the VM.
-param([ValidateSet('Install','Create','Measure','GUI')][string]$Phase)
+param([ValidateSet('Install','Create','Measure','GUI','Profile')][string]$Phase)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) { throw 'Expected an ephemeral hosted runner' }
-if ($Phase -eq 'Install') {
+if ($Phase -in 'Install','Profile') {
     $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
     "BENCH_DIR=$($work.FullName)" >> $env:GITHUB_ENV
 } else { $work = Get-Item -LiteralPath $env:BENCH_DIR }
@@ -12,8 +12,12 @@ function Receive-Package($name, $url, $hash) {
     if ($LASTEXITCODE -ne 0 -or (Get-FileHash $name).Hash -ne $hash) { throw "Checksum mismatch for $name" }
     if ($name.EndsWith('.zip')) { [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\$name", "$PWD\$name.files") }
 }
-if ($Phase -eq 'Install') {
+if ($Phase -in 'Install','Profile') {
     Receive-Package 'bd.zip' 'https://github.com/TibixDev/blooddisk/releases/download/windows-preview-1/blooddisk-windows-x86_64.zip' '5d4e19ea3b8319c56bae1ee471074e57be9a7257985830cde81a087079e21374'
+    if ($Phase -eq 'Profile') {
+        & "$PSScriptRoot\profile.ps1" -Exe "$PWD\bd.zip.files\blooddisk-windows-x86_64\BloodDisk.exe"
+        exit 0
+    }
     Receive-Package 'wds.zip' 'https://github.com/windirstat/windirstat/releases/download/release/v2.9.3/WinDirStat.zip' 'c980fee14389eb3a160415b0a07361900f3630f232501884863fec40f369a4a4'
     Receive-Package 'wiz.zip' 'https://diskanalyzer.com/files/wiztree_4_35_portable.zip' 'b3bcbc0b30270eb3f18128ec79b2ec26366a0a850cfb7c278b1ad9b83642168e'
 }
@@ -110,7 +114,7 @@ public static class Lines {
 }
 '@ -CompilerOptions '/optimize'
 $apps = @('bd','wiz','wds')
-if ($Phase -eq 'Install') {
+if ($Phase -in 'Install','Profile') {
     Start-TreeSizeSetup
     exit 0
 }
@@ -121,7 +125,7 @@ if ($Phase -eq 'GUI') {
         $folder = [IO.Directory]::CreateDirectory("$sample\Album $i")
         foreach ($j in 1..40) { [IO.File]::WriteAllBytes("$folder\image $j.dat", [byte[]]::new(2048)) }
     }
-    foreach ($name in $apps) { try { Measure-Job $name $sample 12 } catch { Write-Warning $_ } }
+    $apps = @('ts')
     $env:BLOOD_UI_FORCE_WARP = '1'
     & "$PSScriptRoot\inspect.ps1"
     exit 0

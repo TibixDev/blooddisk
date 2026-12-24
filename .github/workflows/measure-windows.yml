@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        drive: [gui]
+        drive: [profile, gui]
     env:
       BENCH_DRIVE: ${{ matrix.drive }}
     runs-on: windows-2025
@@ -19,7 +19,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Profile the release CLI on a Windows system drive
+        if: matrix.drive == 'profile'
+        run: ./tools/windows-bench/run.ps1 Profile
       - name: Fetch and verify the four packages
+        if: matrix.drive != 'profile'
         run: ./tools/windows-bench/run.ps1 Install
       - name: Create the 1 TB NTFS volume and 4,302,539 entries
         if: matrix.drive == 'virtual'
@@ -28,5 +32,5 @@ jobs:
         if: matrix.drive == 'gui'
         run: ./tools/windows-bench/run.ps1 GUI
       - name: Time complete volume scans
-        if: matrix.drive != 'gui'
+        if: matrix.drive == 'system' || matrix.drive == 'virtual'
         run: ./tools/windows-bench/run.ps1 Measure
