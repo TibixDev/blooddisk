@@ -47,6 +47,12 @@ jobs:
           clang.exe --version
           lld-link.exe --version
 
+      - name: Test fast scan eligibility and UAC requests
+        run: |
+          clang -std=c17 -O2 tools/ntfs/consent.c -o consent.exe -lshell32 -lole32 -luuid -luser32 -ladvapi32
+          if ($LASTEXITCODE) { throw 'Could not build the consent tests' }
+          .\consent.exe
+          if ($LASTEXITCODE) { throw 'Unexpected scan or elevation request' }
       - name: Stage native UI and icons
         shell: bash
         run: |
@@ -71,12 +77,6 @@ jobs:
           retention-days: 2
       - name: Test Windows drives and file actions
         run: blood test app -k "Windows NTFS" --show-output
-      - name: Test fast scan eligibility and UAC requests
-        run: |
-          clang -std=c17 -O2 tools/ntfs/consent.c -o consent.exe shell32.lib ole32.lib uuid.lib user32.lib advapi32.lib
-          if ($LASTEXITCODE) { throw 'Could not build the consent tests' }
-          .\consent.exe
-          if ($LASTEXITCODE) { throw 'Unexpected scan or elevation request' }
       - name: Test NTFS decoding and tree assembly
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror tools/ntfs/records.c -o records.exe
