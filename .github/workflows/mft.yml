@@ -1,0 +1,27 @@
+name: NTFS
+on:
+  push:
+    branches: [perf/ntfs-mft]
+permissions:
+  contents: read
+jobs:
+  layout:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          clang -O3 tools/layout-probe.c -o probe.exe
+          if ($LASTEXITCODE) { throw 'Failed to build' }
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\layout"
+          $file = "$dir\blooddisk-layout-unique-file.bin"
+          [IO.File]::WriteAllBytes($file,[byte[]]::new(40))
+          New-Item -ItemType HardLink -Path "$dir\blooddisk-layout-hard-link.bin" -Target $file | Out-Null
+          [IO.File]::WriteAllBytes("$dir\blooddisk-layout-regular", [byte[]]::new(16385))
+          New-Item -ItemType SymbolicLink -Path "$dir\blooddisk-layout-symbolic" -Target $file | Out-Null
+          fsutil file createnew "$dir\blooddisk-layout-sparse" 10485760
+          fsutil sparse setflag "$dir\blooddisk-layout-sparse"
+          fsutil sparse setrange "$dir\blooddisk-layout-sparse" 0 10485760
+          .\probe.exe
