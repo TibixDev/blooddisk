@@ -206,6 +206,7 @@ int32_t bd_win_choose(const char *current, size_t len, char *out, size_t cap) {
     hr = IFileDialog_GetOptions(picker, &options);
     if (SUCCEEDED(hr)) hr = IFileDialog_SetOptions(picker, options | FOS_PICKFOLDERS |
         FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
+    if (SUCCEEDED(hr)) hr = IFileDialog_SetTitle(picker, L"Choose a folder to scan");
     wchar_t *path = wide_path(current, len, NULL, 0, FALSE);
     IShellItem *folder = NULL;
     if (path && SUCCEEDED(SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)&folder))) {

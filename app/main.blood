@@ -21,7 +21,7 @@ priv fn pick(mut s: State, move msg: Msg) needs { std.sys.Process, std.sys.Fs, V
     s.notice = ""
     match move msg {
         .Browse(path) => browse(mut s.picker, move path)
-        .Dialog | .Choose => choose(mut s)
+        .Dialog | .Choose => s.picker.dialog_requested = true
         .Hidden => {
             s.picker.hidden = !s.picker.hidden
             let path = s.picker.path.clone()
@@ -196,6 +196,15 @@ priv fn turn(mut r: ui.app.Runner<u8, Msg>, mut s: State) -> bool
         }
         if focused && !s.scanning && !s.tree.nodes.is_empty() {
             s.space = result_space(s.tree.root)
+            r.invalidate_all()
+        }
+    }
+    // A native folder dialog runs its own message loop. Finish dispatching
+    // this frame's input before it can return focus to the main window.
+    if alive && s.picker.dialog_requested {
+        s.picker.dialog_requested = false
+        if s.picker.visible && !s.pending {
+            choose(mut s)
             r.invalidate_all()
         }
     }
