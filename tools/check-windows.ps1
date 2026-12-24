@@ -68,6 +68,7 @@ try {
             Copy-Item $png $Renders
         }
     }
+    $env:USERPROFILE = $profilePath
     # Exercise a live Win32 window too. The UI host exits after its first frame.
     $window = Start-Process -FilePath $Exe -ArgumentList '--frames','1' -PassThru
     if (!$window.WaitForExit(30000)) {

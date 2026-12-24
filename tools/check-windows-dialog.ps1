@@ -6,6 +6,8 @@ Add-Type -Name Window -Namespace BloodDiskTest -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
 [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder text, int length);
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr key, IntPtr data);
 '@
 $process = Start-Process -FilePath $Exe -PassThru
@@ -23,15 +25,21 @@ try {
     do {
         Start-Sleep -Milliseconds 100
         $popup = [BloodDiskTest.Window]::GetWindow($window, 6) # GW_ENABLEDPOPUP
-        $ready = $popup -ne $window -and [BloodDiskTest.Window]::IsWindowVisible($popup) -and
+        $cancel = [BloodDiskTest.Window]::GetDlgItem($popup, 2) # IDCANCEL
+        $ready = $popup -ne $window -and [BloodDiskTest.Window]::IsWindowVisible($cancel) -and
             ![BloodDiskTest.Window]::IsWindowEnabled($window)
     } while (!$ready -and [DateTime]::UtcNow -lt $limit)
-    if (!$ready) { throw 'Browse did not open an owned folder dialog' }
-    Write-Output 'The native dialog is visible. Cancelling it.'
-    [void][BloodDiskTest.Window]::PostMessageW($popup, 0x111, 2, 0) # WM_COMMAND / IDCANCEL
-    $limit = [DateTime]::UtcNow.AddSeconds(10)
+    $class = [Text.StringBuilder]::new(256)
+    [void][BloodDiskTest.Window]::GetClassNameW($popup, $class, $class.Capacity)
+    Write-Output "Browse opened a $class window. Cancel control handle is $cancel."
+    if (!$ready -or $class.ToString() -ne '#32770') { throw 'Browse did not open a folder dialog' }
+    if (![BloodDiskTest.Window]::PostMessageW($cancel, 0xF5, 0, 0)) { throw 'Could not click Cancel' } # BM_CLICK
+    $limit = [DateTime]::UtcNow.AddSeconds(15)
     while (![BloodDiskTest.Window]::IsWindowEnabled($window)) {
-        if ([DateTime]::UtcNow -ge $limit) { throw 'Browse did not close' }
+        if ([DateTime]::UtcNow -ge $limit) {
+            $active = [BloodDiskTest.Window]::GetWindow($window, 6)
+            throw "Browse did not close. Original dialog $popup, active dialog $active."
+        }
         Start-Sleep -Milliseconds 100
     }
     Write-Output 'The main window accepted focus again. Closing BloodDisk.'
