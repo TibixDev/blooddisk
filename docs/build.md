@@ -1,6 +1,6 @@
-# Build guide
+# Linux build guide
 
-[BloodDisk](../README.md) · [User guide](guide.md) · [Performance](../performance.md)
+[BloodDisk](../README.md) · [Windows build guide](windows.md#build-from-source) · [User guide](guide.md) · [Performance](../performance.md)
 
 ## Requirements
 
