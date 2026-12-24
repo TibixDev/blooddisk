@@ -1,7 +1,5 @@
 name: Measure Windows Preview 1
 on:
-  push:
-    branches: [bench/windows-preview-1]
   workflow_dispatch:
     inputs:
       drive:
@@ -14,7 +12,7 @@ permissions:
 jobs:
   measure:
     env:
-      BENCH_DRIVE: ${{ inputs.drive || 'virtual' }}
+      BENCH_DRIVE: ${{ inputs.drive }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
