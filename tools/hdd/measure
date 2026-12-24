@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Replay actual directory locations in a simple seek model. Run make setup first."""
+import argparse
+import array
+import bisect
+import statistics
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PROJECT = HERE.parents[1]
+DISTANCE = 1024 * 1024
+MISSING = (1 << 64) - 1
+
+
+def instrument(stage):
+    # Keep tracing, forced media selection and cache simulation completely
+    # outside the production binary. Only modify a temporary source copy.
+    subprocess.run(["cp", "-a", "--reflink=auto", "app", "workspace.blood", "pkg", stage],
+                   cwd=PROJECT, check=True)
+    app = stage / "app"
+    main = app / "main.blood"
+    main.write_text(main.read_text().replace("pub fn main()", "priv fn desktop_main()"))
+    (app / "trace.c").write_bytes((HERE / "trace.c").read_bytes())
+    package = app / "package.blood"
+    package.write_text(package.read_text().replace('symbols: [', 'symbols: ["trace_directory", ')
+                       .replace('linux: Link {', 'linux: Link { c_sources: ["trace.c"],'))
+    source = app / "scan.blood"
+    code = source.read_text()
+    for before, after in [
+        ("needs { std.os.Libc, std.tasks.Tasks", "needs { Trace, std.os.Libc, std.tasks.Tasks"),
+        ("    read_entries(fd,", "    Trace.directory(fd.raw_fd())\n    read_entries(fd,"),
+    ]:
+        if before not in code:
+            raise RuntimeError(f"Scanner changed. Update the profiling hook for {before!r}")
+        code = code.replace(before, after)
+    source.write_text(code + "\n" + (HERE / "entry.blood").read_text())
+    subprocess.run(["blood", "build", "blooddisk.main", "-o", "replay"], cwd=stage, check=True)
+    return stage / "replay"
+
+
+def jumps(offsets, depth):
+    # Start on the first request. Refill one queue slot after every read.
+    # Depth 1 preserves issue order. At larger depths use nearest first.
+    at = offsets[0]
+    queue = sorted(offsets[1:depth + 1])
+    next_index = len(queue) + 1
+    count = 0
+    while queue:
+        i = bisect.bisect_left(queue, at)
+        if i and (i == len(queue) or at - queue[i - 1] <= queue[i] - at):
+            i -= 1
+        target = queue.pop(i)
+        count += abs(target - at) >= DISTANCE
+        at = target
+        if next_index < len(offsets):
+            bisect.insort(queue, offsets[next_index])
+            next_index += 1
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, help="Local Linux folder on a single disk supporting FIEMAP")
+    parser.add_argument("--pairs", type=int, default=3)
+    args = parser.parse_args()
+    folder = args.folder.resolve(strict=True)
+    if not folder.is_dir() or args.pairs < 1:
+        parser.error("Choose a directory and a positive number of pairs.")
+    if not (PROJECT / "pkg/.blooddisk-generated").exists():
+        parser.error("Run make setup first.")
+    depths = (1, 4, 16)
+    samples = {"normal": [], "hdd": []}
+    baseline = None
+    with tempfile.TemporaryDirectory(prefix="blooddisk-replay-", dir=PROJECT / ".deps") as directory:
+        exe = instrument(Path(directory))
+        for pair in range(args.pairs):
+            order = ("normal", "hdd") if pair % 2 == 0 else ("hdd", "normal")
+            for mode in order:
+                result = subprocess.run([exe, mode, folder], capture_output=True)
+                if result.returncode:
+                    raise RuntimeError(result.stderr.decode(errors="replace").strip() or "Scan failed")
+                offsets = array.array("Q")
+                offsets.frombytes(result.stdout)
+                missing = offsets.count(MISSING)
+                if missing:
+                    raise RuntimeError(f"FIEMAP could not map {missing} directories. Try a local ext4 volume.")
+                if len(offsets) < 2:
+                    raise RuntimeError("Need at least two mapped directories")
+                if baseline is None:
+                    baseline = result.stderr, sorted(offsets)
+                    print(result.stderr.decode().strip())
+                    print(f"{len(offsets)} mapped directories. Jumps of at least 1 MiB at queue depths {depths}")
+                elif baseline != (result.stderr, sorted(offsets)):
+                    raise RuntimeError("The scan totals or directory locations changed during the experiment")
+                values = [jumps(offsets, depth) for depth in depths]
+                samples[mode].append(values)
+                print(mode, values, flush=True)
+    for mode, series in samples.items():
+        print(f"{mode} medians", [statistics.median(column) for column in zip(*series)])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        raise SystemExit(str(error))

@@ -1,0 +1,16 @@
+// Appended to the scanner in the temporary profiling workspace.
+priv shareable extern service Trace {
+    fn directory(fd: i32) = "trace_directory"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32, Trace } {
+        let args = std.os.args()
+        let t = scan_tree(args[1], std.sync.Atomic.new(false), Meter {}, .Some(args[0] == "hdd"))
+        if t.failure != 0 || t.nodes.is_empty() { return 1 }
+        let root = t.nodes[0]
+        let counts = t.folder(0)
+        std.sys.Stdio.eprintln("files=${counts.files} dirs=${counts.dirs} links=${counts.links} special=${counts.special} disk=${root.disk} apparent=${root.apparent} errors=${t.errors} skipped=${t.skipped} duplicates=${t.duplicates}")
+        0
+    }
+}

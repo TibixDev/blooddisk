@@ -167,6 +167,57 @@ du -sbx "$volume"
 
 Compare [`disk` and `apparent`](docs/guide.md#command-line) with the first and second `du` results, respectively.
 
+## Hard disk simulation
+
+The new scheduler groups reads by file ID on drives that report a seek penalty.
+The tests below use Linux and ext4. **No physical hard disk was available.**
+The times depend on the directory layout, the cache and the cost of each read.
+They cannot predict the scan time for a particular hard disk.
+
+### Time in a virtual machine
+
+The test copied the folder structure and file counts from a sample of the 1 TB volume.
+It created 16,384 folders, including the root, and 142,036 empty files with generated names on a 4 GiB ext4 image.
+The [disk model](tools/hdd/README.md#emulate-seek-costs-in-a-linux-vm) served one read at a time.
+It added a transfer delay for 160 MiB/s and a 4 ms delay for jumps of 1 MiB or more.
+
+| Median time | Previous build | Automatic scheduling |
+| --- | ---: | ---: |
+| First scan after boot | 31.07 s | 7.78 s |
+| Repeat scan | 72 ms | 70 ms |
+
+Each build ran in three fresh Linux guests with 12 virtual CPUs and 2 GiB of RAM.
+Each guest reported a rotational disk and scanned the same read-only image twice.
+All 12 scans returned the same totals with zero errors.
+
+In a separate control, the virtual disk still reported a hard disk after we removed the seek delays.
+The first implementation took 0.82 s for a cold scan, compared with 0.38 s for the previous build.
+BloodDisk now checks the [Linux block statistics](https://docs.kernel.org/block/stat.html) between batches.
+If at least 128 reads take an average of 0.1 ms or less, it uses the full worker pool.
+It switches back to grouped reads if the average reaches 0.5 ms.
+In three pairs of control runs, the median cold scan took 0.37 s with the previous build and 0.39 s with this change.
+
+### Directory locations on the full volume
+
+In a separate test, the [replay tool](tools/hdd/README.md#replay-directory-reads) recorded the first extent of 410,337 directories on the 1 TB volume.
+The table gives the median number of jumps of at least 1 MiB over three pairs of scans.
+Higher queue depths let the model select the nearest pending read.
+
+| Queue depth | Regular scheduling | Hard disk scheduling | Reduction |
+| ---: | ---: | ---: | ---: |
+| 1 | 194,031 | 27,969 | 85.6% |
+| 4 | 175,371 | 26,088 | 85.1% |
+| 16 | 136,619 | 24,291 | 82.2% |
+
+### NVMe check
+
+The full volume had grown to 4,393,647 items since the release benchmark.
+In ten pairs of `--scan` runs on the actual NVMe drive, the median was 1.74 s with the previous build and 1.77 s with the final build.
+The 35 ms difference was smaller than the variation between runs.
+In an earlier check of the scheduler before the latency adjustment, both medians rounded to 1.77 s across 20 pairs.
+Each build ran once to warm the cache before each series. The order alternated between pairs.
+Both builds reported the same totals and the same two unreadable folders.
+
 ## How BloodDisk processes a scan
 
 - The [scanner](app/scan.blood) opens the scan root once and opens subfolders relative to it. Workers read directory entries with [`getdents64`](https://man7.org/linux/man-pages/man2/getdents.2.html) and metadata with [`statx`](https://man7.org/linux/man-pages/man2/statx.2.html). Multiple workers can read entries from the same large folder.
