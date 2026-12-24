@@ -64,16 +64,29 @@ function Measure-Job($name, $target, $timeout = 120) {
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.UseShellExecute = $false
     $psi.FileName = Get-Variable $name -ValueOnly
+    $console = $name -eq 'ts' -and !$selectEdition
     $params = switch ($name) {
         'bd'  { $psi.RedirectStandardOutput = $true; @('--scan', $target) }
         'wds' { @('/SaveTo',$out,$target) }
         'wiz' { @($target.TrimEnd('\'),"/export=$out",'/admin=1') }
-        'ts'  { @('/SCAN',$target,'/CSV',$out) }
+        'ts'  {
+            if ($console) {
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                @('/NOGUI','/SCAN',$target)
+            } else {
+                @('/SCAN',$target,'/CSV',$out)
+            }
+        }
     }
     foreach ($arg in $params) { $psi.ArgumentList.Add($arg) }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $psi.WorkingDirectory = $work.FullName
     $p = [Diagnostics.Process]::Start($psi)
+    if ($console) {
+        $stdout = $p.StandardOutput.ReadToEndAsync()
+        $stderr = $p.StandardError.ReadToEndAsync()
+    }
     $startWrite = -1
     $sample = 30
     $trial = $false
@@ -81,7 +94,7 @@ function Measure-Job($name, $target, $timeout = 120) {
     $peak = 0L
     try {
         while (!$p.WaitForExit(10)) {
-            if ($name -eq 'ts' -and !$trial -and $timer.ElapsedMilliseconds -gt $probe -and $probe -lt 15000) {
+            if ($name -eq 'ts' -and !$console -and !$trial -and $timer.ElapsedMilliseconds -gt $probe -and $probe -lt 15000) {
                 $trial = [Bench.Demo]::SelectDemo($p.Id)
                 if ($trial) { Write-Host "Chose demo at $($timer.ElapsedMilliseconds) ms" }
                 $probe = $timer.ElapsedMilliseconds + 150
@@ -105,13 +118,18 @@ function Measure-Job($name, $target, $timeout = 120) {
         }
         $size = if (Test-Path $out) { (Get-Item $out).Length } else { 0 }
         $rows = if ($size -gt 0) { [Lines]::Count($out) } else { 0 }
-        if ($name -eq 'ts' -and $size -gt 0 -and $target -eq 'V:\') {
-            # Collect counts from the synthetic root row only.
-            $row = Get-Content -LiteralPath $out -TotalCount 6 | Where-Object { $_ -match '^"?V:\\' } | Select-Object -First 1
-            if ($row) { Write-Host "TreeSize root numbers $($row -replace '[^0-9., ]',' ')" }
+        if ($console) {
+            $text = $stdout.Result.Trim()
+            Write-Host "TreeSize summary length $($text.Length), diagnostic length $($stderr.Result.Length)"
+            if ($target -eq 'V:\' -or $Phase -eq 'CheckTrial') {
+                # Log just numbers from the synthetic targets, never system paths.
+                $totals = $text.Substring(0, [Math]::Min(800, $text.Length)) -replace '[^0-9.,]',' '
+                Write-Host "Summary numbers $($totals -replace ' +',' ')"
+            }
         }
         if ($size -gt 0) { Remove-Item -LiteralPath $out }
         Write-Host "RESULT $target $name exit=$($p.ExitCode) firstCSV=$startWrite elapsed=$($timer.ElapsedMilliseconds) peak=$peak size=$size rows=$rows"
+        if ($console) { return ($p.ExitCode -eq 0 -and $text -match '\d') }
         return (($name -eq 'bd' -or ($size -gt 0 -and $rows -gt 0)) -and ($p.ExitCode -eq 0 -or ($name -eq 'bd' -and $p.ExitCode -eq 1)))
     } finally { if (!$p.HasExited) { $p.Kill($true); $p.WaitForExit() }; $p.Dispose() }
 }
@@ -156,9 +174,10 @@ if ($Phase -eq 'CheckTrial') {
         }
     }
     if (!$ts) { throw 'No TreeSize binary' }
-    foreach ($attempt in 1..2) {
-        if (!(Measure-Job 'ts' $sample 45)) { throw 'No TreeSize export' }
-    }
+    $selectEdition = $true
+    if (!(Measure-Job 'ts' $sample 45)) { throw 'No TreeSize sample export' }
+    $selectEdition = $false
+    if (!(Measure-Job 'ts' $sample 45)) { throw 'No TreeSize sample summary' }
     'TREESIZE_READY=yes' >> $env:GITHUB_ENV
     exit 0
 }
@@ -181,7 +200,8 @@ if ($env:BENCH_DRIVE -eq 'system') {
 } else { throw 'Expected a benchmark target' }
 foreach ($name in $first) {
     Write-Host "WARM $target $name"
-    if (!(Measure-Job $name $target 1200)) { throw "Incomplete warm-up for $name" }
+    $limit = if ($env:BENCH_DRIVE -eq 'virtual') { 300 } else { 1200 }
+    if (!(Measure-Job $name $target $limit)) { throw "Incomplete warm-up for $name" }
 }
 # A balanced Latin square. Each program follows every other program once.
 $positions = @(0,1,3,2)

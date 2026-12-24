@@ -14,7 +14,7 @@ permissions:
 jobs:
   measure:
     env:
-      BENCH_DRIVE: ${{ inputs.drive || 'system' }}
+      BENCH_DRIVE: ${{ inputs.drive || 'virtual' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - name: Fetch and verify the four packages
         run: ./tools/windows-bench/run.ps1 Install
-      - name: Test the timing script and two TreeSize exports
+      - name: Check both summary modes and the TreeSize evaluation
         run: ./tools/windows-bench/run.ps1 CheckTrial
       - name: Create the 1 TB virtual NTFS volume and 4,302,539 entries
         if: env.BENCH_DRIVE == 'virtual'
