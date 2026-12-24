@@ -126,7 +126,12 @@ test "Windows NTFS lists the test drive and browses a folder" {
         let found = false
         for drive in picker.volumes {
             assert is_root(drive.path)
-            if root.starts_with(drive.path) && drive.space.total > 0 { found = true }
+            if root.starts_with(drive.path) && drive.space.total > 0 {
+                let dir = WinDirectory {}
+                assert Win32.open(drive.path, "", mut dir) == 0
+                Win32.close(dir.handle)
+                found = true
+            }
         }
         assert found && capacity(root).total > 0
         assert parent_folder("$root\\Test folder") == root

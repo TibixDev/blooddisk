@@ -101,8 +101,8 @@ pub fn Tree.path(t: Tree, id: u64) -> std.bytes.Bytes {
     }
     let out = std.bytes.Bytes.new()
     out.push_str(t.root)
+    let separator: u8 = if std.os.target() is .Windows { '\\' } else { '/' }
     while parts.try_pop() is .Some(i) {
-        let separator: u8 = if std.os.target() is .Windows { '\\' } else { '/' }
         if out.len() > 0 && out.byte(out.len() - 1) != separator { out.push_byte(separator) }
         out.push_bytes(t.raw(i))
     }
@@ -281,6 +281,7 @@ priv fn windows_listing(handle: u64, stop: std.sync.Atomic<bool>, meter: Meter) 
         let kind: Kind = if (entry.attributes & 0x400) != 0 { .Link }
             else if (entry.attributes & 0x10) != 0 { .Directory } else { .File }
         if kind == .Directory { out.folders += 1 }
+        else if entry.id == 0 { out.allocated += entry.disk }
         out.entries.push(Found {
             disk: entry.disk, apparent: if kind == .Directory { 0 } else { entry.size }
             offset: out.names.len(), ino: entry.id, length: length.to_u16(), kind
@@ -293,6 +294,7 @@ priv fn windows_listing(handle: u64, stop: std.sync.Atomic<bool>, meter: Meter) 
         if count == 256 { let _ = meter.items.fetch_add(count, .Relaxed); count = 0 }
     }
     let _ = meter.items.fetch_add(count, .Relaxed)
+    if out.allocated > 0 { let _ = meter.allocated.fetch_add(out.allocated, .Relaxed) }
     let _ = meter.folders.fetch_add(out.folders, .Relaxed)
     move out
 }
@@ -464,6 +466,20 @@ priv fn walk(mut t: Tree, mut todo: Pending, base: ScanRoot, stop: std.sync.Atom
     }
 }
 
+// Release the initial listing before the worker pool starts. Both hosts
+// use the same accounting and duplicate detection from here on.
+priv fn seed(mut t: Tree, move listing: Listing, stop: std.sync.Atomic<bool>, meter: Meter) -> Pending {
+    let todo = Pending {}
+    let _ = meter.finished.fetch_add(1, .Relaxed)
+    if !stop.load(.Relaxed) {
+        let root = Job { at: 0, ino: t.nodes[0].ino }
+        let _ = todo.dirs.insert(root.ino)
+        t.nodes.reserve(listing.entries.len())
+        merge_listing(mut t, mut todo, root, listing, meter)
+    }
+    move todo
+}
+
 pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
     needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, Win32 } {
     let timer = std.time.Timer.start()
@@ -474,45 +490,27 @@ pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
         if t.failure != 0 { return move t }
         t.device = dir.volume
         t.append(Node { ino: dir.id })
-        let todo = Pending {}
-        let _ = todo.dirs.insert(dir.id)
-        let root = Job { at: 0, ino: dir.id }
-        let listing = windows_listing(dir.handle, stop, meter)
-        let _ = meter.finished.fetch_add(1, .Relaxed)
-        if !stop.load(.Relaxed) {
-            t.nodes.reserve(listing.entries.len())
-            merge_listing(mut t, mut todo, root, listing, meter)
-        }
+        let todo = seed(mut t, windows_listing(dir.handle, stop, meter), stop, meter)
         walk(mut t, mut todo, .Windows(path.clone()), stop, meter)
-        t.cancelled = stop.load(.Relaxed)
-        if !t.cancelled { aggregate(mut t) }
-        t.elapsed = timer.elapsed_ns()
-        return move t
-    }
-    let rootfd = std.os.DirFd.open_dir_nofollow(path) catch {
-        std.os.Errno { code } => { t.failure = code; return move t }
-    }
-    defer std.os.DirFd.close_quiet(move rootfd)
-    let base = rootfd.borrow_dir()
-    let st = std.os.zero_statx()
-    rootfd.statx_self(std.os.STATX_LITE, mut st) catch {
-        std.os.Errno { code } => { t.failure = code; return move t }
-    }
-    t.device = st.dev()
-    t.append(Node { disk: st.blocks * 512, ino: st.ino })
-    meter.allocated.store(st.blocks * 512, .Relaxed)
-    let todo = Pending {}
-    let _ = todo.dirs.insert(st.ino)
-    if !stop.load(.Relaxed) {
-        let root = Job { at: 0, ino: st.ino }
-        let listing = list_directory(rootfd, t.device, stop, meter)
-        let _ = meter.finished.fetch_add(1, .Relaxed)
+    } else {
+        let rootfd = std.os.DirFd.open_dir_nofollow(path) catch {
+            std.os.Errno { code } => { t.failure = code; return move t }
+        }
+        defer std.os.DirFd.close_quiet(move rootfd)
+        let base = rootfd.borrow_dir()
+        let st = std.os.zero_statx()
+        rootfd.statx_self(std.os.STATX_LITE, mut st) catch {
+            std.os.Errno { code } => { t.failure = code; return move t }
+        }
+        t.device = st.dev()
+        t.append(Node { disk: st.blocks * 512, ino: st.ino })
+        meter.allocated.store(st.blocks * 512, .Relaxed)
         if !stop.load(.Relaxed) {
-            t.nodes.reserve(listing.entries.len())
-            merge_listing(mut t, mut todo, root, listing, meter)
+            let listing = list_directory(rootfd, t.device, stop, meter)
+            let todo = seed(mut t, move listing, stop, meter)
+            walk(mut t, mut todo, .Linux(base), stop, meter)
         }
     }
-    walk(mut t, mut todo, .Linux(base), stop, meter)
     t.cancelled = stop.load(.Relaxed)
     if !t.cancelled { aggregate(mut t) }
     t.elapsed = timer.elapsed_ns()

@@ -36,6 +36,20 @@ try {
     if ($LASTEXITCODE -ne 0 -or $result -notmatch ' apparent=10 files=3 dirs=5 links=0 special=0 errors=0 skipped=0 duplicates=1 ') {
         throw 'Incorrect extended-length path handling'
     }
+    # Force multiple reads of a single directory and parallel sibling jobs.
+    $batch = Join-Path $work 'Batches'
+    foreach ($index in 1..128) {
+        $dir = [IO.Directory]::CreateDirectory((Join-Path $batch "Album $index"))
+        [IO.File]::WriteAllText((Join-Path $dir.FullName 'one.txt'), 'a')
+    }
+    foreach ($index in 1..1024) {
+        [IO.File]::WriteAllText((Join-Path $batch "Track $index.txt"), 'b')
+    }
+    $result = & $Exe --scan $batch | Out-String
+    Write-Output $result
+    if ($LASTEXITCODE -ne 0 -or $result -notmatch ' apparent=1152 files=1152 dirs=128 links=0 special=0 errors=0 skipped=0 duplicates=0 ') {
+        throw 'Incorrect multi-block or parallel directory scan'
+    }
     # Only the disposable tree appears in the review images.
     $env:USERPROFILE = $root
     [IO.File]::WriteAllBytes((Join-Path $folder 'image.png'), [byte[]]::new(32768))
@@ -58,6 +72,7 @@ try {
     $window = Start-Process -FilePath $Exe -ArgumentList '--frames','1' -PassThru
     if (!$window.WaitForExit(30000)) {
         $window.Kill()
+        $window.WaitForExit()
         throw 'The Windows desktop did not present a frame within 30 seconds'
     }
     if ($window.ExitCode -ne 0) { throw "Window failed with exit code $($window.ExitCode)" }
