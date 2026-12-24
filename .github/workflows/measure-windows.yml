@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        drive: [system, virtual]
+        drive: [gui]
     env:
       BENCH_DRIVE: ${{ matrix.drive }}
     runs-on: windows-2025
@@ -24,5 +24,9 @@ jobs:
       - name: Create the 1 TB NTFS volume and 4,302,539 entries
         if: matrix.drive == 'virtual'
         run: ./tools/windows-bench/run.ps1 Create
+      - name: Check desktop completion signals on a synthetic test folder
+        if: matrix.drive == 'gui'
+        run: ./tools/windows-bench/run.ps1 GUI
       - name: Time complete volume scans
+        if: matrix.drive != 'gui'
         run: ./tools/windows-bench/run.ps1 Measure

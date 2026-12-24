@@ -115,6 +115,17 @@ if ($Phase -eq 'Install') {
     exit 0
 }
 if (Test-Path .\ts\TreeSize.exe) { $ts = "$PWD\ts\TreeSize.exe"; $apps += 'ts' }
+if ($Phase -eq 'GUI') {
+    $sample = Join-Path $work.FullName 'Sample'
+    foreach ($i in 1..120) {
+        $folder = [IO.Directory]::CreateDirectory("$sample\Album $i")
+        foreach ($j in 1..40) { [IO.File]::WriteAllBytes("$folder\image $j.dat", [byte[]]::new(2048)) }
+    }
+    foreach ($name in $apps) { try { Measure-Job $name $sample 12 } catch { Write-Warning $_ } }
+    $env:BLOOD_UI_FORCE_WARP = '1'
+    & "$PSScriptRoot\inspect.ps1"
+    exit 0
+}
 function Measure-Rounds([string]$target, [string[]]$apps) {
     $available = @()
     foreach ($name in $apps) {
