@@ -372,3 +372,54 @@ test "full refresh keeps a surviving selection and falls back when a folder disa
         assert s.query.is_empty() && s.rows().len() == 1
     }
 }
+
+@target(os: "windows")
+test "Windows NTFS removal checks file IDs and leaves unscanned items alone" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-delete")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let folder = "$root\\Sample Țară"
+        let file = "$folder\\old.txt"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(file, "old")?
+        let stop = std.sync.Atomic.new(false)
+        let removed = std.sync.Atomic.new<u64>(0)
+        let t = scan(root, stop, Meter {})
+        let request = Removal { id: find_path(t, folder), kind: .Permanent }
+        assert request.id != REST && find_path(t, file) != REST
+        assert !remove_item(t, Removal { id: 0, kind: .Permanent }, stop, removed).is_empty()
+        assert !remove_item(t, request, std.sync.Atomic.new(true), removed).is_empty()
+        std.sys.Fs.rename(file, "$root\\keep.txt")?
+        std.sys.write_text(file, "replacement")?
+        assert !remove_item(t, request, stop, removed).is_empty()
+        assert removed.load(.Relaxed) == 0 && std.sys.Fs.read_text(file)? == "replacement"
+        let next = scan(root, stop, Meter {})
+        let retry = Removal { id: find_path(next, folder), kind: .Permanent }
+        std.sys.write_text("$folder\\new.txt", "new")?
+        assert !remove_item(next, retry, stop, removed).is_empty()
+        assert removed.load(.Relaxed) == 1 && std.sys.Fs.read_text("$folder\\new.txt")? == "new"
+        let last = scan(root, stop, Meter {})
+        let clean = Removal { id: find_path(last, folder), kind: .Permanent }
+        assert remove_item(last, clean, stop, removed).is_empty()
+        assert removed.load(.Relaxed) == 3 && !std.sys.Fs.exists(folder)?
+        assert std.sys.Fs.read_text("$root\\keep.txt")? == "old"
+    }
+}
+
+@target(os: "windows")
+test "Windows NTFS moves an item to the Recycle Bin" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Win32 } {
+        let tmp = std.r#test.TempDir.with_prefix("blooddisk-recycle")?
+        defer tmp.close_quiet()
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let file = "$root\\BloodDisk recycle test.txt"
+        std.sys.write_text(file, "disposable test file")?
+        let stop = std.sync.Atomic.new(false)
+        let t = scan(root, stop, Meter {})
+        let request = Removal { id: find_path(t, file), kind: .Trash }
+        assert request.id != REST
+        let result = remove_item(t, request, stop, std.sync.Atomic.new<u64>(0))
+        assert result.is_empty() && !std.sys.Fs.exists(file)?
+    }
+}

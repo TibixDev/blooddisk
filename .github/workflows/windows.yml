@@ -50,7 +50,16 @@ jobs:
       - name: Build the portable ZIP
         run: ./tools/package-windows.ps1
       - name: Test the extracted scanner and Direct3D renderer
-        run: ./tools/check-windows.ps1
+        run: ./tools/check-windows.ps1 -Renders "$env:RUNNER_TEMP\renders"
+      - name: Save Windows test frames
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-frames
+          path: ${{ runner.temp }}/renders/
+          if-no-files-found: error
+          retention-days: 2
+      - name: Test Windows drives and file actions
+        run: blood test app -k "Windows NTFS" --show-output
       - name: Save tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,4 +1,5 @@
 # Exercise the real desktop binary with an isolated, disposable NTFS tree.
+param([string]$Renders)
 $ErrorActionPreference = 'Stop'
 $name = 'blooddisk-windows-x86_64'
 $zip = Join-Path (Split-Path $PSScriptRoot) "dist\$name.zip"
@@ -6,6 +7,7 @@ if ((Get-Content "$zip.sha256") -ne "$((Get-FileHash $zip).Hash)  $name.zip") {
     throw 'Windows ZIP checksum mismatch'
 }
 $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+$profilePath = $env:USERPROFILE
 Push-Location $work
 try {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
@@ -33,6 +35,10 @@ try {
     if ($LASTEXITCODE -ne 0 -or $result -notmatch ' apparent=10 files=3 dirs=5 links=0 special=0 errors=0 skipped=0 duplicates=1 ') {
         throw 'Incorrect extended-length path handling'
     }
+    # Only the disposable tree appears in the review images.
+    $env:USERPROFILE = $root
+    [IO.File]::WriteAllBytes((Join-Path $folder 'image.png'), [byte[]]::new(32768))
+    [IO.File]::WriteAllBytes((Join-Path $root 'audio.wav'), [byte[]]::new(12288))
     foreach ($view in 'picker','map') {
         $png = Join-Path $work "$view.png"
         $options = @('--headless-render', $png, '--frames', '2')
@@ -42,8 +48,20 @@ try {
             [Convert]::ToHexString([IO.File]::ReadAllBytes($png)[0..7]) -ne '89504E470D0A1A0A') {
             throw "Could not render the $view"
         }
+        if ($Renders) {
+            [IO.Directory]::CreateDirectory($Renders) | Out-Null
+            Copy-Item $png $Renders
+        }
     }
+    # Exercise a live Win32 window too. The UI host exits after its first frame.
+    $window = Start-Process -FilePath $Exe -ArgumentList '--frames','1' -PassThru
+    if (!$window.WaitForExit(30000)) {
+        $window.Kill()
+        throw 'The Windows desktop did not present a frame within 30 seconds'
+    }
+    if ($window.ExitCode -ne 0) { throw "Window failed with exit code $($window.ExitCode)" }
 } finally {
+    $env:USERPROFILE = $profilePath
     Pop-Location
     Remove-Item -LiteralPath $work -Recurse -Force
 }
