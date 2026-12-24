@@ -1,7 +1,7 @@
 namespace blooddisk
 
-// Win32 owns only the system handles and the reusable kernel directory
-// buffer. Paths and file names cross this boundary as length-delimited UTF-8.
+// Win32 owns the system handles and I/O buffers. Paths and names cross
+// this boundary as length-delimited UTF-8.
 @derive(Copy)
 @repr(C)
 pub struct WinDirectory {
@@ -19,7 +19,33 @@ pub struct WinEntry {
     pub attributes: u32 = 0
 }
 
+// Match MftInfo and NtfsRow at the read-only Windows boundary.
+@derive(Copy)
+@repr(C)
+pub struct WinMftInfo {
+    pub handle: u64 = 0
+    pub records: u64 = 0
+    pub cursor: u64 = 0
+    pub rows: u64 = 0
+    pub bytes: u64 = 0
+}
+
+@derive(Copy)
+@repr(C)
+pub struct WinMftRow {
+    pub id: u64 = 0
+    pub parent: u64 = 0
+    pub disk: u64 = 0
+    pub size: u64 = 0
+    pub offset: u32 = 0
+    pub length: u16 = 0
+    pub flags: u16 = 0
+}
+
 pub shareable extern service Win32 {
+    @target(os: "windows") fn mft_open(root: [u8], serial: u64, id: u64, mut info: WinMftInfo) -> i32 = "bd_win_mft_open"
+    @target(os: "windows") fn mft_next(mut info: WinMftInfo, mut rows: [WinMftRow], mut names: [u8]) -> i32 = "bd_win_mft_next"
+    @target(os: "windows") fn mft_close(handle: u64) = "bd_win_mft_close"
     @target(os: "windows") fn open(root: [u8], relative: [u8], mut dir: WinDirectory) -> i32 = "bd_win_open"
     @target(os: "windows") fn next(handle: u64, mut entry: WinEntry, mut name: [u8]) -> i32 = "bd_win_next"
     @target(os: "windows") fn close(handle: u64) = "bd_win_close"

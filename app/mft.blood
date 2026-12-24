@@ -1,0 +1,214 @@
+namespace blooddisk
+
+// A file reference is a 48-bit record number and a 16-bit reuse sequence.
+// Index slots directly by record number instead of hashing every file ID.
+// The OS reader bounds the slot count and record size before allocation.
+priv const MFT_MASK: u64 = 0x0000ffffffffffff
+priv const MFT_BASE: u16 = 1
+priv const MFT_DIR: u16 = 2
+priv const MFT_REPARSE: u16 = 4
+priv const MFT_DATA: u16 = 8
+priv const MFT_NAMED: u16 = 16
+priv const MFT_SHARED: u16 = 32
+priv const MFT_VISITED: u16 = 64
+
+@derive(Copy)
+priv struct MftSlot {
+    priv disk: u64 = 0
+    priv size: u64 = 0
+    priv head: u32 = 0
+    priv sequence: u16 = 0
+    priv flags: u16 = 0
+}
+
+@derive(Copy)
+priv struct MftName {
+    priv record: u32
+    priv next: u32
+    priv offset: u32
+    priv length: u16
+    priv parent_sequence: u16
+}
+
+priv struct MftIndex {
+    priv slots: Vec<MftSlot>
+    priv names: Vec<MftName>
+    priv directories: u64 = 0
+}
+
+priv fn new_index(count: u64) -> MftIndex {
+    MftIndex { slots: Vec.filled<MftSlot>(count, MftSlot {}), names: Vec.with_capacity(count) }
+}
+
+// Extensions can precede their base. Keep stream sizes in the slot and
+// attach names independently. Head and next are one-based so zero is empty.
+priv fn index_batch(mut index: MftIndex, rows: [WinMftRow], offset: u64) -> bool {
+    let count = index.slots.len()
+    let slots = index.slots.slice_mut(0, count)
+    for row in rows {
+        let rec = row.id & MFT_MASK
+        let seq = (row.id >> 48).to_u16()
+        if rec >= count || rec < 16 { return false }
+        let flags = slots[rec].flags
+        if flags != 0 && slots[rec].sequence != seq { return false }
+        if (flags & row.flags & (MFT_BASE | MFT_DATA)) != 0 { return false }
+        slots[rec].sequence = seq
+        slots[rec].flags = flags | row.flags
+        if (row.flags & MFT_DATA) != 0 {
+            slots[rec].disk = row.disk
+            slots[rec].size = row.size
+        }
+        if (row.flags & MFT_DIR) != 0 { index.directories += 1 }
+        if row.length == 0 { continue }
+        let parent = row.parent & MFT_MASK
+        if parent >= count || index.names.len() >= std.u32.MAX.to_u64() - 1 { return false }
+        if (flags & MFT_NAMED) != 0 { slots[rec].flags |= MFT_SHARED }
+        slots[rec].flags |= MFT_NAMED
+        index.names.push(MftName {
+            record: rec.to_u32(), offset: (offset + row.offset.to_u64()).to_u32()
+            parent_sequence: (row.parent >> 48).to_u16(), length: row.length, next: slots[parent].head
+        })
+        slots[parent].head = index.names.len().to_u32()
+    }
+    true
+}
+
+// Expanding the directories in node order produces contiguous siblings and
+// parent-before-child order without sorting, per-path allocations or recursion.
+priv fn expand_index(mut tree: Tree, mut index: MftIndex, stop: std.sync.Atomic<bool>, meter: Meter) -> bool {
+    tree.nodes.reserve(index.names.len())
+    tree.folders.reserve(index.directories)
+    let parent: u64 = 0
+    while parent < tree.nodes.len() {
+        if (parent & 4095) == 0 && stop.load(.Relaxed) { return false }
+        let node = tree.nodes[parent]
+        if node.kind == .Directory {
+            let folder = node.folder.to_u64()
+            let ref_no = node.ino & MFT_MASK
+            let seq = (node.ino >> 48).to_u16()
+            tree.folders[folder].first = tree.nodes.len().to_u32()
+            let head = index.slots[ref_no].head
+            while head != 0 {
+                if (tree.nodes.len() & 4095) == 0 && stop.load(.Relaxed) { return false }
+                let name = index.names[head.to_u64() - 1]
+                head = name.next
+                let rec = name.record.to_u64()
+                let slot = index.slots[rec]
+                if name.parent_sequence != seq || (slot.flags & MFT_BASE) == 0 { return false }
+                let kind: Kind = if (slot.flags & MFT_REPARSE) != 0 { .Link }
+                    else if (slot.flags & MFT_DIR) != 0 { .Directory } else { .File }
+                let n = Node {
+                    ino: (slot.sequence.to_u64() << 48) | rec, kind, parent: parent.to_u32()
+                    offset: name.offset.to_u64(), length: name.length
+                }
+                if (slot.flags & MFT_VISITED) != 0 {
+                    if kind == .Directory { return false }
+                    n.status = .Duplicate
+                    tree.duplicates += 1
+                } else {
+                    if kind != .Directory {
+                        n.disk = slot.disk
+                        n.apparent = slot.size
+                        if (slot.flags & MFT_SHARED) != 0 { n.status = .Shared }
+                    }
+                    index.slots[rec].flags |= MFT_VISITED
+                }
+                tree.append(n)
+            }
+            tree.folders[folder].end = tree.nodes.len().to_u32()
+        }
+        parent += 1
+    }
+    // Disconnected subtrees can be hidden behind a reparse point or a
+    // concurrent rename. Do not silently pass off missing names as complete.
+    tree.skipped = index.names.len() - (tree.nodes.len() - 1)
+    if tree.skipped > 0 {
+        tree.nodes[0].status = .Incomplete
+        tree.issues.push(Issue { directory: 0, code: 0, errors: 0, skipped: tree.skipped })
+    }
+    meter.items.store(tree.nodes.len() - 1, .Relaxed)
+    meter.folders.store(tree.folders.len(), .Relaxed)
+    meter.finished.store(tree.folders.len(), .Relaxed)
+    true
+}
+
+priv fn read_index(mut tree: Tree, mut index: MftIndex, mut info: WinMftInfo,
+                   stop: std.sync.Atomic<bool>, meter: Meter) -> bool needs { Win32 } {
+    // At most 2 MiB of records per block. The smallest name record occupies
+    // over 64 bytes, and UTF-16 to UTF-8 needs at most 1.5 times the input.
+    let rows = Vec.filled<WinMftRow>(32768, WinMftRow {})
+    let buffer = std.bytes.Bytes.zeroed(4 * 1024 * 1024)
+    while !stop.load(.Relaxed) {
+        let batch = rows.slice_mut(0, rows.len())
+        let names = buffer.slice_mut(0, buffer.len())
+        let code = Win32.mft_next(mut info, mut batch, mut names)
+        if code == 0 { return info.cursor == info.records }
+        if code < 0 { return false }
+        if code == 2 { continue }
+        if info.rows > batch.len() || info.bytes > names.len() ||
+           tree.names.len() + info.bytes > std.u32.MAX.to_u64() { return false }
+        if !index_batch(mut index, batch[0..info.rows], tree.names.len()) { return false }
+        tree.names.push_bytes(names[0..info.bytes])
+        meter.items.store(index.names.len(), .Relaxed)
+        meter.records_read.store(info.cursor, .Relaxed)
+    }
+    false
+}
+
+pub fn mft_scan(path: str, dir: WinDirectory, stop: std.sync.Atomic<bool>, meter: Meter)
+    -> Option<Tree> needs { Win32 } {
+    if path.len() != 3 || stop.load(.Relaxed) { return .None }
+    let info = WinMftInfo {}
+    if Win32.mft_open(path, dir.volume, dir.id, mut info) != 0 { return .None }
+    defer Win32.mft_close(info.handle)
+    meter.records_total.store(info.records, .Relaxed)
+    let index = new_index(info.records)
+    let tree = Tree { root: path.clone(), device: dir.volume, mft: true }
+    tree.append(Node { ino: dir.id })
+    if !read_index(mut tree, mut index, mut info, stop, meter) ||
+       !expand_index(mut tree, mut index, stop, meter) {
+        meter.records_total.store(0, .Relaxed)
+        meter.records_read.store(0, .Relaxed)
+        meter.items.store(0, .Relaxed)
+        return .None
+    }
+    .Some(move tree)
+}
+
+test "MFT links, extensions and parents can arrive in any record order" {
+    let root = 0x5000000000005u64
+    let dir = 0x2000000000010u64
+    let file = 0x3000000000011u64
+    let rows = [
+        WinMftRow { id: file, parent: dir, length: 1 }
+        WinMftRow { id: file, parent: root, offset: 1, length: 1, flags: MFT_BASE }
+        WinMftRow { id: dir, parent: root, offset: 2, length: 1, flags: MFT_BASE | MFT_DIR }
+        WinMftRow { id: file, size: 5, disk: 8, flags: MFT_DATA }
+        WinMftRow { id: 18, parent: dir, offset: 3, length: 1, flags: MFT_BASE | MFT_REPARSE | MFT_DIR }
+    ]
+    let index = new_index(32)
+    assert index_batch(mut index, rows, 0)
+    let tree = Tree { root: "C:\\" }
+    tree.append(Node { ino: root })
+    tree.names.push_str("abcd")
+    assert expand_index(mut tree, mut index, std.sync.Atomic.new(false), Meter {})
+    aggregate(mut tree)
+    assert tree.nodes.len() == 5 && tree.nodes[0].disk == 8 && tree.nodes[0].apparent == 5
+    assert tree.duplicates == 1 && tree.folder(0).files == 2 && tree.folder(0).links == 1
+    assert tree.folder(0).dirs == 1 && tree.folder(1).first == 3 && tree.folder(1).end == 5
+    assert tree.label(1) == "c" && tree.label(4) == "a"
+    assert tree.nodes[2].status == .Shared && tree.nodes[4].status == .Duplicate
+    assert tree.nodes[3].kind == .Link && tree.nodes[3].parent == 1
+}
+
+test "MFT rejects stale parent sequences, reused records and out-of-range references" {
+    let index = new_index(24)
+    let row = WinMftRow { id: 16, parent: 5, length: 1, flags: MFT_BASE }
+    assert !index_batch(mut index, [WinMftRow { parent: 24, ..row }], 0)
+    let valid = new_index(24)
+    assert index_batch(mut valid, [row], 0)
+    assert !index_batch(mut valid, [WinMftRow { id: 0x2000000000010, ..row }], 0)
+    let tree = Tree { root: "C:\\" }
+    tree.append(Node { ino: 0x5000000000005 })
+    assert !expand_index(mut tree, mut valid, std.sync.Atomic.new(false), Meter {})
+}

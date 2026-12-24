@@ -5,6 +5,8 @@ namespace blooddisk
 // for a whole filesystem or a rescan of the same root.
 @derive(Copy)
 pub struct Progress {
+    pub records_total: u64 = 0
+    pub records_read: u64 = 0
     pub items: u64 = 0
     pub disk: u64 = 0
     pub folders: u64 = 1
@@ -15,6 +17,8 @@ pub struct Progress {
 }
 
 pub fn Progress.read(mut p: Progress, meter: Meter) {
+    p.records_total = meter.records_total.load(.Relaxed)
+    p.records_read = meter.records_read.load(.Relaxed)
     p.items = meter.items.load(.Relaxed)
     p.disk = meter.allocated.load(.Relaxed)
     p.finished = meter.finished.load(.Relaxed)
@@ -23,6 +27,7 @@ pub fn Progress.read(mut p: Progress, meter: Meter) {
 }
 
 pub fn Progress.fraction(p: Progress) -> f64 {
+    if p.records_total > 0 { return std.num.min(0.99, p.records_read.to_f64() / p.records_total.to_f64()) }
     let n = if p.prior_items > 0 { p.items } else if p.used > 0 { p.disk } else { p.finished }
     let total = if p.prior_items > 0 { p.prior_items } else if p.used > 0 { p.used } else { p.folders }
     if total == 0 { return 0.0 }
@@ -30,6 +35,10 @@ pub fn Progress.fraction(p: Progress) -> f64 {
 }
 
 pub fn Progress.caption(p: Progress) -> str {
+    if p.records_total > 0 {
+        if p.records_read == p.records_total { return "Building the folder tree" }
+        return "NTFS · ${grouped(p.records_read)} of ${grouped(p.records_total)} records"
+    }
     if p.prior_items > 0 { return "Based on the previous scan" }
     if p.used > 0 { return "Of ${format_size(p.used)} used on disk" }
     "${grouped(p.finished)} of ${grouped(p.folders)} known folders read"
@@ -116,7 +125,7 @@ pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
         v.row("legend", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
             label(mut v, "caption", p.caption(), 13.0, ui.FACE_MEDIUM, MUTED)
             v.space()
-            if p.prior_items > 0 || p.used > 0 {
+            if p.records_total > 0 || p.prior_items > 0 || p.used > 0 {
                 label(mut v, "pct", "Est. ${(fraction * 100.0).to_u64()}%", 13.0, ui.FACE_MEDIUM, INK)
             }
         }

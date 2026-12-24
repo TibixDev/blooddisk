@@ -52,6 +52,7 @@ pub struct Tree {
     pub elapsed: u64 = 0
     pub failure: i32 = 0
     pub cancelled: bool = false
+    pub mft: bool = false
 }
 
 pub fn Tree.folder(t: Tree, id: u64) -> Folder {
@@ -129,6 +130,8 @@ priv struct Found {
 
 // Shared counters are published per getdents chunk, never per file.
 pub struct Meter {
+    pub records_total: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    pub records_read: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     pub items: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     pub allocated: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     pub folders: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
@@ -488,10 +491,15 @@ pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
         let dir = WinDirectory {}
         t.failure = Win32.open(path, "", mut dir)
         if t.failure != 0 { return move t }
-        t.device = dir.volume
-        t.append(Node { ino: dir.id })
-        let todo = seed(mut t, windows_listing(dir.handle, stop, meter), stop, meter)
-        walk(mut t, mut todo, .Windows(path.clone()), stop, meter)
+        if mft_scan(path, dir, stop, meter) is .Some(snapshot) {
+            Win32.close(dir.handle)
+            t = move snapshot
+        } else {
+            t.device = dir.volume
+            t.append(Node { ino: dir.id })
+            let todo = seed(mut t, windows_listing(dir.handle, stop, meter), stop, meter)
+            walk(mut t, mut todo, .Windows(path.clone()), stop, meter)
+        }
     } else {
         let rootfd = std.os.DirFd.open_dir_nofollow(path) catch {
             std.os.Errno { code } => { t.failure = code; return move t }
@@ -512,7 +520,10 @@ pub fn scan(path: str, stop: std.sync.Atomic<bool>, meter: Meter) -> Tree
         }
     }
     t.cancelled = stop.load(.Relaxed)
-    if !t.cancelled { aggregate(mut t) }
+    if !t.cancelled {
+        aggregate(mut t)
+        if t.mft { meter.allocated.store(t.nodes[0].disk, .Relaxed) }
+    }
     t.elapsed = timer.elapsed_ns()
     move t
 }

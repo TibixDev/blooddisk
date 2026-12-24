@@ -1,27 +1,64 @@
 name: NTFS
+
 on:
   push:
     branches: [perf/ntfs-mft]
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  records:
+  windows:
+    name: Windows x86-64
     runs-on: windows-2025
-    timeout-minutes: 8
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: generic
+      BLOOD_UI_FORCE_WARP: '1'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Use LF for the locked UI sources and patches
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
-          clang -O3 tools/mft-probe.c -o probe.exe
-          if ($LASTEXITCODE) { throw 'Failed to build' }
-          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\layout"
-          $file = "$dir\blooddisk-layout-unique-file.bin"
-          [IO.File]::WriteAllBytes($file,[byte[]]::new(40))
-          New-Item -ItemType HardLink -Path "$dir\blooddisk-layout-hard-link.bin" -Target $file | Out-Null
-          [IO.File]::WriteAllBytes("$dir\blooddisk-layout-regular", [byte[]]::new(16385))
-          New-Item -ItemType SymbolicLink -Path "$dir\blooddisk-layout-symbolic" -Target $file | Out-Null
-          fsutil file createnew "$dir\blooddisk-layout-sparse" 10485760
-          fsutil sparse setflag "$dir\blooddisk-layout-sparse"
-          fsutil sparse setrange "$dir\blooddisk-layout-sparse" 0 10485760
-          .\probe.exe
+
+      - name: Install Blood 0.0.22
+        working-directory: ${{ runner.temp }}
+        run: |
+          $archive = 'blood-0.0.22-windows-x86_64.zip'
+          curl.exe -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive" -o $archive
+          if ((Get-FileHash $archive).Hash -ne '52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff') {
+            throw 'Unexpected Blood archive checksum'
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $archive).Path, "$PWD\sdk")
+          "$PWD\sdk\bin" >> $env:GITHUB_PATH
+          clang.exe --version
+          lld-link.exe --version
+
+      - name: Stage native UI and icons
+        shell: bash
+        run: |
+          blood --version
+          ./tools/prepare
+          ./tools/pack-icons
+      - name: Check Windows target
+        run: blood check app
+      - name: Build BloodDisk
+        run: blood build blooddisk.main -o blooddisk.exe
+      - name: Verify the MFT engine on both test drives
+        run: |
+          foreach ($drive in 'D:\','C:\','C:\') {
+            $p = [Diagnostics.ProcessStartInfo]::new()
+            $p.FileName = "$PWD\blooddisk.exe"
+            $p.UseShellExecute = $false
+            $p.RedirectStandardOutput = $true
+            $p.ArgumentList.Add('--scan')
+            $p.ArgumentList.Add($drive)
+            $proc = [Diagnostics.Process]::Start($p)
+            $out = $proc.StandardOutput.ReadToEndAsync()
+            if (!$proc.WaitForExit(90000)) { $proc.Kill($true); throw "Timed out on $drive" }
+            Write-Host "RESULT $drive exit=$($proc.ExitCode) $($out.Result)"
+            if ($out.Result -notmatch 'engine=mft') { throw 'Automatic MFT path unavailable' }
+            $proc.Dispose()
+          }

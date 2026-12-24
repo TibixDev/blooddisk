@@ -58,7 +58,8 @@ pub fn summary(path: str) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Cl
     }
     let n = t.nodes[0]
     let counts = t.folder(0)
-    let report = "disk=${n.disk} apparent=${n.apparent} files=${counts.files} dirs=${counts.dirs} links=${counts.links} special=${counts.special} errors=${t.errors} skipped=${t.skipped} duplicates=${t.duplicates} ns=${t.elapsed}\n"
+    let engine = if std.os.windows() { if t.mft { " engine=mft" } else { " engine=directory" } } else { "" }
+    let report = "disk=${n.disk} apparent=${n.apparent} files=${counts.files} dirs=${counts.dirs} links=${counts.links} special=${counts.special} errors=${t.errors} skipped=${t.skipped} duplicates=${t.duplicates}${engine} ns=${t.elapsed}\n"
     std.sys.Stdio.write_out(report) catch { std.sys.IoError { .. } => return 1 }
     if t.errors > 0 { 1 } else { 0 }
 }
