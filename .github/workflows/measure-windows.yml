@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        drive: [virtual]
+        drive: [check]
     env:
       BENCH_DRIVE: ${{ matrix.drive }}
     runs-on: windows-2025
@@ -25,12 +25,8 @@ jobs:
       - name: Fetch and verify the four packages
         if: matrix.drive != 'profile'
         run: ./tools/windows-bench/run.ps1 Install
-      - name: Check TreeSize availability on an isolated test folder
-        if: matrix.drive == 'virtual'
+      - name: Verify the portable timing script on 4,800 known files and check TreeSize
         run: ./tools/windows-bench/run.ps1 CheckTrial
-      - name: Create the 1 TB NTFS volume and 4,302,539 entries
-        if: matrix.drive == 'virtual'
-        run: ./tools/windows-bench/run.ps1 Create
-      - name: Verify 4,302,539 entries and check NTFS metadata separately
-        if: matrix.drive == 'virtual'
+      - name: Measure TreeSize on the system drive if both exports worked
+        if: env.TREESIZE_READY == 'yes'
         run: ./tools/windows-bench/run.ps1 Measure

@@ -87,12 +87,8 @@ function Measure-Job($name, $target, $timeout = 120) {
     try {
         while (!$p.WaitForExit(10)) {
             if ($name -eq 'ts' -and !$trial -and $timer.ElapsedMilliseconds -gt $probe -and $probe -lt 15000) {
-                if ([Bench.Desktop]::Describe($p.Id).Contains('] Change License')) {
-                    $msg = powershell.exe -NoProfile -NonInteractive -File "$PSScriptRoot\trial.ps1" -ProcessId $p.Id
-                    $trial = $LASTEXITCODE -eq 0
-                    Write-Host "Edition selector $msg at $($timer.ElapsedMilliseconds) ms"
-                    if (!$trial) { $probe = 15000; continue }
-                }
+                $trial = [Bench.Demo]::SelectDemo($p.Id)
+                if ($trial) { Write-Host "Chose demo at $($timer.ElapsedMilliseconds) ms" }
                 $probe = $timer.ElapsedMilliseconds + 150
             }
             if ($startWrite -lt 0 -and [IO.File]::Exists($out)) { $startWrite = $timer.ElapsedMilliseconds }
@@ -146,6 +142,7 @@ if ($Phase -in 'Install','Profile') {
 if (Test-Path .\ts\TreeSize.exe) {
     $ts = "$PWD\ts\TreeSize.exe"
     & "$PSScriptRoot\inspect.ps1"
+    & "$PSScriptRoot\trial.ps1"
     if ($env:TREESIZE_READY -eq 'yes') { $apps += 'ts' }
 }
 if ($Phase -eq 'CheckTrial') {
@@ -153,6 +150,16 @@ if ($Phase -eq 'CheckTrial') {
     foreach ($i in 1..120) {
         $folder = [IO.Directory]::CreateDirectory("$sample\Album $i")
         foreach ($j in 1..40) { [IO.File]::WriteAllBytes("$folder\image $j.dat", [byte[]]::new(2048)) }
+    }
+    foreach ($count in 2,3) {
+        $summary = @(& "$PSScriptRoot\Measure-BloodDisk.ps1" -Root $sample -Exe $bd -Runs $count)
+        $summary | Format-Table
+        if ($summary.Count -ne $count + 1) { throw 'Incorrect repetition count' }
+        foreach ($row in $summary) {
+            if ($row.Files -ne 4800 -or $row.Dirs -ne 120 -or $row.Errors -or $row.ApparentBytes -ne 9830400 -or $row.ScanSeconds -le 0) {
+                throw 'Incorrect benchmark totals'
+            }
+        }
     }
     if (!$ts) { Write-Warning 'No TreeSize binary'; exit 0 }
     foreach ($attempt in 1..2) {
@@ -190,6 +197,10 @@ function Measure-Rounds([string]$target, [string[]]$apps) {
             } catch { Write-Warning $_ }
         }
     }
+}
+if ($env:BENCH_DRIVE -eq 'check') {
+    if ($env:TREESIZE_READY -eq 'yes') { Measure-Rounds 'C:\' @('ts') }
+    exit 0
 }
 if ($env:BENCH_DRIVE -eq 'system') {
     Measure-Rounds 'C:\' $apps
