@@ -2,5 +2,6 @@
 .deps/
 /blooddisk
 /blooddisk-dev
+/dist/
 /pkg/
 /app/svg_sources.blood

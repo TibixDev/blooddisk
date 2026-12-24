@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Exercise the extracted archive without access to the build tree or user launchers.
+set -euo pipefail
+cd "$(dirname "$0")/../dist"
+name=blooddisk-linux-x86_64
+sha256sum --check "$name.tar.gz.sha256"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+tar -xzf "$name.tar.gz" -C "$work"
+cd "$work/$name"
+
+export HOME="$work/home" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
+export XDG_RUNTIME_DIR="$work/runtime" XDG_CACHE_HOME="$work/cache"
+mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+mkdir -p "$work/sample/subfolder"
+printf 'hello' > "$work/sample/subfolder/file"
+result=$(./blooddisk --scan "$work/sample")
+echo "$result"
+[[ "$result" == *" apparent=5 files=1 dirs=1 links=0 special=0 errors=0 skipped=0 duplicates=0 "* ]]
+
+./tools/desktop
+launcher="$XDG_DATA_HOME/applications/blooddisk.desktop"
+grep -Fxq "Exec=\"$PWD/blooddisk\" --icon=stack" "$launcher"
+grep -Fxq "Icon=$PWD/assets/marks/stack.svg" "$launcher"
+./tools/desktop remove
+test ! -e "$launcher"
+
+# Blood can draw the real window offscreen with Mesa's software Vulkan driver.
+timeout 45 ./blooddisk --headless-render "$work/map.png" --frames 2 "$work/sample"
+test "$(od -An -tx1 -N8 "$work/map.png" | tr -d ' ')" = 89504e470d0a1a0a

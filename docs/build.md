@@ -8,7 +8,7 @@ BloodDisk runs on x86-64 Linux. The desktop application uses Wayland or X11 and 
 
 | Component | Requirements |
 | --- | --- |
-| Compiler | [Blood 0.0.22](https://github.com/anomalyco/blood/tree/v0.0.22#get-started) and Clang with C23 support |
+| Compiler | [Blood 0.0.22](https://github.com/anomalyco/blood/tree/v0.0.22#get-started) and Clang 19 or later |
 | Build tools | GNU Make, Bash, Git, curl, unzip and GNU coreutils |
 | Desktop libraries | Wayland, XCB with RandR, xkbcommon, Fontconfig, FreeType and HarfBuzz |
 | System library | libsystemd for the session bus |
@@ -67,10 +67,25 @@ If you move the project folder, run `make desktop` again.
 | `make dev` | Build the development program `./blooddisk-dev`. |
 | `make check` | Check the code with the Blood compiler and linter. |
 | `make test` | Run the tests. |
+| `make package` | Create the Linux archive and its SHA-256 checksum in `dist/`. |
+| `make check-package` | Create the archive, extract it and test the scan, launcher and window. |
 | `make run DIR=/usr/share/icons` | Open BloodDisk with the icons folder. |
 
 The static wgpu library can be too large for the Blood test cache.
 If Blood disables this cache, it still runs the tests.
+
+### Linux releases
+
+The [GitHub Actions workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and version tags.
+It checks the source, runs the tests and builds the archive on Ubuntu 24.04.
+It tests the extracted program in a temporary folder.
+The window test uses Vulkan and can run without a display.
+
+To publish a release, set the same version in [the application](../app/package.blood) and [the build tools](../tools/package.blood).
+Add the release notes to `docs/releases/<version>.md`.
+After the checks pass on `main`, push a tag with the prefix `v` and that version.
+For example, the tag for version `0.2.0` is `v0.2.0`.
+The release job publishes the tested archive and its checksum on GitHub.
 
 ### Icons
 

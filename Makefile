@@ -2,7 +2,7 @@ BLOOD ?= blood
 ICON ?= stack
 SOURCES := $(filter-out app/svg_sources.blood,$(wildcard app/*.blood)) app/svg_sources.blood workspace.blood
 
-.PHONY: all setup run test check dev desktop remove-desktop
+.PHONY: all setup run test check dev desktop remove-desktop package check-package
 all: blooddisk
 
 setup: pkg/.blooddisk-generated app/svg_sources.blood
@@ -34,3 +34,9 @@ desktop: blooddisk
 
 remove-desktop:
 	./tools/desktop remove
+
+package: blooddisk
+	BLOOD="$(BLOOD)" ./tools/package-linux
+
+check-package: package
+	./tools/check-package

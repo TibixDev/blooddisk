@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+name=blooddisk-linux-x86_64
+version=$(awk -F'"' '/^    version:/ { print $2 }' app/package.blood)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+compiler=$(command -v "${BLOOD:-blood}")
+toolchain=$(dirname "$(readlink -f "$compiler")")
+
+mkdir -p dist
+stage=$(mktemp -d dist/.pack.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+root="$stage/$name"
+mkdir -p "$root"/{assets/marks,tools,licenses/blood}
+install -m 755 blooddisk "$root/"
+install -m 755 tools/desktop "$root/tools/"
+install -m 644 assets/marks/*.svg "$root/assets/marks/"
+install -m 644 assets/lucide/LICENSE "$root/licenses/lucide.txt"
+install -m 644 tools/licenses/wgpu-native.txt "$root/licenses/"
+install -m 644 "$toolchain"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$root/licenses/blood/"
+
+cat > "$root/README.txt" <<INFO
+BloodDisk $version for x86-64 Linux
+
+Keep this folder in a permanent location.
+To open BloodDisk, run ./blooddisk in this folder.
+To add BloodDisk to your application menu, run ./tools/desktop.
+To remove the menu entry, run ./tools/desktop remove.
+
+The desktop application needs Wayland or X11 and a Vulkan driver.
+To print disk usage without a window, run ./blooddisk --scan /path/to/folder.
+
+User guide
+https://github.com/TibixDev/blooddisk/blob/v$version/docs/guide.md
+
+System requirements
+https://github.com/TibixDev/blooddisk/blob/v$version/docs/build.md#requirements
+INFO
+
+tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$stage/$name.tar.gz" -C "$stage" "$name"
+(cd "$stage" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+mv "$stage/$name.tar.gz" "$stage/$name.tar.gz.sha256" dist/
