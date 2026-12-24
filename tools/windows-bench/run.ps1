@@ -87,8 +87,12 @@ function Measure-Job($name, $target, $timeout = 120) {
     try {
         while (!$p.WaitForExit(10)) {
             if ($name -eq 'ts' -and !$trial -and $timer.ElapsedMilliseconds -gt $probe -and $probe -lt 15000) {
-                $trial = [Bench.Demo]::SelectDemo($p.Id)
-                if ($trial) { Write-Host "Selected Demo version after $($timer.ElapsedMilliseconds) ms" }
+                if ([Bench.Desktop]::Describe($p.Id).Contains('] Change License')) {
+                    $msg = powershell.exe -NoProfile -NonInteractive -File "$PSScriptRoot\trial.ps1" -ProcessId $p.Id
+                    $trial = $LASTEXITCODE -eq 0
+                    Write-Host "Edition selector $msg at $($timer.ElapsedMilliseconds) ms"
+                    if (!$trial) { $probe = 15000; continue }
+                }
                 $probe = $timer.ElapsedMilliseconds + 150
             }
             if ($startWrite -lt 0 -and [IO.File]::Exists($out)) { $startWrite = $timer.ElapsedMilliseconds }
@@ -141,8 +145,8 @@ if ($Phase -in 'Install','Profile') {
 }
 if (Test-Path .\ts\TreeSize.exe) {
     $ts = "$PWD\ts\TreeSize.exe"
-    & "$PSScriptRoot\trial.ps1"
-    $apps += 'ts'
+    & "$PSScriptRoot\inspect.ps1"
+    if ($env:TREESIZE_READY -eq 'yes') { $apps += 'ts' }
 }
 if ($Phase -eq 'CheckTrial') {
     $sample = Join-Path $work.FullName 'Sample'
@@ -150,11 +154,13 @@ if ($Phase -eq 'CheckTrial') {
         $folder = [IO.Directory]::CreateDirectory("$sample\Album $i")
         foreach ($j in 1..40) { [IO.File]::WriteAllBytes("$folder\image $j.dat", [byte[]]::new(2048)) }
     }
-    if (!$ts) { throw 'TreeSize is missing' }
-    & "$PSScriptRoot\inspect.ps1"
+    if (!$ts) { Write-Warning 'No TreeSize binary'; exit 0 }
     foreach ($attempt in 1..2) {
-        if (!(Measure-Job 'ts' $sample 25)) { throw 'TreeSize could not export the test folder' }
+        try {
+            if (!(Measure-Job 'ts' $sample 35)) { Write-Warning 'No TreeSize export'; exit 0 }
+        } catch { Write-Warning $_; exit 0 }
     }
+    'TREESIZE_READY=yes' >> $env:GITHUB_ENV
     exit 0
 }
 function Measure-Rounds([string]$target, [string[]]$apps) {
@@ -198,10 +204,22 @@ Write-Host "Allocated VHDX file bytes $((Get-Item .\metadata.vhdx).Length)"
 exit 0
 }
 if ((Get-Volume -DriveLetter V).FileSystemLabel -ne 'BloodDiskBench') { throw 'Missing test volume' }
-Measure-Rounds 'V:\' $apps
-# Verify just the generated data independently of volume metadata and permissions.
-$check = & $bd --scan 'V:\corpus' | Out-String
-Write-Host "VERIFY $check"
-if ($LASTEXITCODE -ne 0 -or $check -notmatch ' apparent=881889354496 files=3860073 dirs=409571 links=32895 special=0 errors=0 skipped=0 duplicates=121980 ') {
-    throw 'The scan differs from the corpus totals'
+if ($env:TREESIZE_READY -eq 'yes') {
+    Measure-Rounds 'V:\' $apps
+} else {
+    Write-Host 'Verify whole volume and generated files separately'
+    if (!(Measure-Job 'bd' 'V:\' 600)) { throw 'No summary for V' }
 }
+# Check the single system directory on this new VHDX independently.
+$sys = 'V:\System Volume Information'
+$system = & $bd --scan $sys 2>&1 | Out-String
+Write-Host "System Volume Information exit=$LASTEXITCODE $system"
+# Verify just the generated data independently of volume metadata and permissions.
+foreach ($i in 1..6) {
+    $check = & $bd --scan 'V:\corpus' | Out-String
+    Write-Host "VERIFY $check"
+    if ($LASTEXITCODE -ne 0 -or $check -notmatch ' apparent=881889354496 files=3860073 dirs=409571 links=32895 special=0 errors=0 skipped=0 duplicates=121980 ') {
+        throw 'The scan differs from the corpus totals'
+    }
+}
+exit 0

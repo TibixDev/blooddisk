@@ -25,12 +25,12 @@ jobs:
       - name: Fetch and verify the four packages
         if: matrix.drive != 'profile'
         run: ./tools/windows-bench/run.ps1 Install
-      - name: Verify two TreeSize demo exports on an isolated test folder
+      - name: Check TreeSize availability on an isolated test folder
         if: matrix.drive == 'virtual'
         run: ./tools/windows-bench/run.ps1 CheckTrial
       - name: Create the 1 TB NTFS volume and 4,302,539 entries
         if: matrix.drive == 'virtual'
         run: ./tools/windows-bench/run.ps1 Create
-      - name: Time complete volume scans
+      - name: Verify 4,302,539 entries and check NTFS metadata separately
         if: matrix.drive == 'virtual'
         run: ./tools/windows-bench/run.ps1 Measure
