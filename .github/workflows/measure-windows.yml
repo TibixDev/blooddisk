@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        drive: [profile, gui]
+        drive: [system]
     env:
       BENCH_DRIVE: ${{ matrix.drive }}
     runs-on: windows-2025

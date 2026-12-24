@@ -58,6 +58,7 @@ function Start-TreeSizeSetup {
         if (Test-Path .\ts\TreeSize.exe) {
             $script:ts = "$PWD\ts\TreeSize.exe"
             (Get-Item $script:ts).VersionInfo | Select-Object ProductName,ProductVersion
+            & "$PSScriptRoot\trial.ps1" -Exe $script:ts
         }
     } catch { Write-Warning $_ }
 }
@@ -79,12 +80,17 @@ function Measure-Job($name, $target, $timeout = 120) {
     $psi.WorkingDirectory = $work.FullName
     $p = [Diagnostics.Process]::Start($psi)
     $startWrite = -1
+    $sample = 30
     $peak = 0L
     try {
         while (!$p.WaitForExit(10)) {
             if ($startWrite -lt 0 -and [IO.File]::Exists($out)) { $startWrite = $timer.ElapsedMilliseconds }
             $p.Refresh()
             if (!$p.HasExited) { $peak = [math]::Max($peak,$p.PeakWorkingSet64) }
+            if ($timer.Elapsed.TotalSeconds -gt $sample) {
+                Write-Host "$name after $sample seconds CPU $([int]$p.TotalProcessorTime.TotalMilliseconds)ms peak=$peak"
+                $sample += 30
+            }
             if ($timer.Elapsed.TotalSeconds -gt $timeout) {
                 Write-Host "Timeout $name window '$($p.MainWindowTitle)'"
                 return
@@ -134,15 +140,16 @@ function Measure-Rounds([string]$target, [string[]]$apps) {
     $available = @()
     foreach ($name in $apps) {
         try {
+            $limit = if ($name -eq 'bd') { 900 } else { 180 }
             Write-Host "WARM $target $name"
-            $ok = Measure-Job $name $target 145
+            $ok = Measure-Job $name $target $limit
             if ($ok -eq $true) { $available += $name }
         } catch { Write-Warning $_ }
     }
     if ($available.Count -lt 1) { throw 'No completed scans' }
     # Cyclic order balances position. Reverse the second cycle for three apps.
     $count = $available.Count
-    $rounds = if ($count -eq 3) { 6 } elseif ($count -eq 4) { 4 } else { 6 }
+    $rounds = if ($count -eq 3) { 6 } elseif ($count -eq 4) { 8 } else { 6 }
     for ($i = 0; $i -lt $rounds; ++$i) {
         Write-Host "ROUND $target $($i+1)"
         for ($j = 0; $j -lt $count; ++$j) {
