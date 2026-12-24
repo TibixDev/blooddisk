@@ -40,6 +40,9 @@ BloodDisk for Windows x86-64 (preview)
 
 Extract the ZIP and open BloodDisk.exe. Select a drive or folder, then start a scan.
 You can run BloodDisk as a standard user. Windows can skip protected folders.
+For a faster full scan of a local NTFS drive, run BloodDisk as administrator
+and select the drive root. If access to the master file table is unavailable,
+BloodDisk scans folders automatically. BloodDisk never requests elevation.
 If Windows reports a missing VCRUNTIME140.dll, install the Microsoft Visual C++ x64 runtime.
 https://aka.ms/vc14/vc_redist.x64.exe
 

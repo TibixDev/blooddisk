@@ -136,7 +136,7 @@ int32_t bd_win_mft_open(const char *root, size_t len, uint64_t serial, uint64_t 
     if (got < sizeof(*v) + 8 || data.ex.MajorVersion != 3 || data.ex.MinorVersion != 1 ||
         (uint32_t)v->VolumeSerialNumber.QuadPart != serial ||
         (record != 1024 && record != 4096) || cluster < record || cluster % record ||
-        !v->BytesPerSector || cluster % v->BytesPerSector || size <= 0 ||
+        !v->BytesPerSector || cluster % v->BytesPerSector || size < 16 * (int64_t)record ||
         size % record || size % v->BytesPerSector || v->TotalClusters.QuadPart <= 0 ||
         v->TotalClusters.QuadPart > INT64_MAX / cluster || size / record > UINT32_MAX) {
         CloseHandle(vol);

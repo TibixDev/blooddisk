@@ -37,6 +37,7 @@ pub struct WinMftRow {
     pub parent: u64 = 0
     pub disk: u64 = 0
     pub size: u64 = 0
+    pub backing: u64 = 0
     pub offset: u32 = 0
     pub length: u16 = 0
     pub flags: u16 = 0

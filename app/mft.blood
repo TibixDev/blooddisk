@@ -8,14 +8,18 @@ priv const MFT_BASE: u16 = 1
 priv const MFT_DIR: u16 = 2
 priv const MFT_REPARSE: u16 = 4
 priv const MFT_DATA: u16 = 8
-priv const MFT_NAMED: u16 = 16
-priv const MFT_SHARED: u16 = 32
-priv const MFT_VISITED: u16 = 64
+priv const MFT_WOF: u16 = 16
+priv const MFT_INTERNAL: u16 = 32
+priv const MFT_BACKING: u16 = 64
+priv const MFT_NAMED: u16 = 128
+priv const MFT_SHARED: u16 = 256
+priv const MFT_VISITED: u16 = 512
 
 @derive(Copy)
 priv struct MftSlot {
     priv disk: u64 = 0
     priv size: u64 = 0
+    priv backing: u64 = 0
     priv head: u32 = 0
     priv sequence: u16 = 0
     priv flags: u16 = 0
@@ -34,6 +38,7 @@ priv struct MftIndex {
     priv slots: Vec<MftSlot>
     priv names: Vec<MftName>
     priv directories: u64 = 0
+    priv excluded: Vec<u32> = []
 }
 
 priv fn new_index(count: u64) -> MftIndex {
@@ -51,13 +56,15 @@ priv fn index_batch(mut index: MftIndex, rows: [WinMftRow], offset: u64) -> bool
         if rec >= count || rec < 16 { return false }
         let flags = slots[rec].flags
         if flags != 0 && slots[rec].sequence != seq { return false }
-        if (flags & row.flags & (MFT_BASE | MFT_DATA)) != 0 { return false }
+        if (flags & row.flags & (MFT_BASE | MFT_DATA | MFT_BACKING)) != 0 { return false }
         slots[rec].sequence = seq
         slots[rec].flags = flags | row.flags
         if (row.flags & MFT_DATA) != 0 {
             slots[rec].disk = row.disk
             slots[rec].size = row.size
         }
+        if (row.flags & MFT_BACKING) != 0 { slots[rec].backing = row.backing }
+        if (row.flags & MFT_INTERNAL) != 0 { index.excluded.push(rec.to_u32()) }
         if (row.flags & MFT_DIR) != 0 { index.directories += 1 }
         if row.length == 0 { continue }
         let parent = row.parent & MFT_MASK
@@ -71,6 +78,28 @@ priv fn index_batch(mut index: MftIndex, rows: [WinMftRow], offset: u64) -> bool
         slots[parent].head = index.names.len().to_u32()
     }
     true
+}
+
+// Skip descendants of NTFS metadata and reparse directories. Only exclude
+// their actual child lists, so unrelated orphans still surface as incomplete.
+priv fn excluded_names(mut index: MftIndex) -> u64 {
+    let count: u64 = 0
+    while index.excluded.try_pop() is .Some(id) {
+        let rec = id.to_u64()
+        let slot = index.slots[rec]
+        if (slot.flags & MFT_DIR) == 0 { continue }
+        if (slot.flags & MFT_VISITED) != 0 && (slot.flags & MFT_REPARSE) == 0 { continue }
+        let head = slot.head
+        index.slots[rec].head = 0
+        while head != 0 {
+            let name = index.names[head.to_u64() - 1]
+            head = name.next
+            if name.parent_sequence != slot.sequence { continue }
+            count += 1
+            if index.slots[name.record.to_u64()].head != 0 { index.excluded.push(name.record) }
+        }
+    }
+    count
 }
 
 // Expanding the directories in node order produces contiguous siblings and
@@ -95,8 +124,10 @@ priv fn expand_index(mut tree: Tree, mut index: MftIndex, stop: std.sync.Atomic<
                 let rec = name.record.to_u64()
                 let slot = index.slots[rec]
                 if name.parent_sequence != seq || (slot.flags & MFT_BASE) == 0 { return false }
-                let kind: Kind = if (slot.flags & MFT_REPARSE) != 0 { .Link }
+                let compressed = (slot.flags & (MFT_WOF | MFT_DIR)) == MFT_WOF
+                let kind: Kind = if (slot.flags & MFT_REPARSE) != 0 && !compressed { .Link }
                     else if (slot.flags & MFT_DIR) != 0 { .Directory } else { .File }
+                if kind == .Link && slot.head != 0 { index.excluded.push(name.record) }
                 let n = Node {
                     ino: (slot.sequence.to_u64() << 48) | rec, kind, parent: parent.to_u32()
                     offset: name.offset.to_u64(), length: name.length
@@ -107,7 +138,7 @@ priv fn expand_index(mut tree: Tree, mut index: MftIndex, stop: std.sync.Atomic<
                     tree.duplicates += 1
                 } else {
                     if kind != .Directory {
-                        n.disk = slot.disk
+                        n.disk = if compressed { slot.backing } else { slot.disk }
                         n.apparent = slot.size
                         if (slot.flags & MFT_SHARED) != 0 { n.status = .Shared }
                     }
@@ -119,9 +150,7 @@ priv fn expand_index(mut tree: Tree, mut index: MftIndex, stop: std.sync.Atomic<
         }
         parent += 1
     }
-    // Disconnected subtrees can be hidden behind a reparse point or a
-    // concurrent rename. Do not silently pass off missing names as complete.
-    tree.skipped = index.names.len() - (tree.nodes.len() - 1)
+    tree.skipped = index.names.len() - (tree.nodes.len() - 1) - excluded_names(mut index)
     if tree.skipped > 0 {
         tree.nodes[0].status = .Incomplete
         tree.issues.push(Issue { directory: 0, code: 0, errors: 0, skipped: tree.skipped })
