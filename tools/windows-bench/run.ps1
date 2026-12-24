@@ -170,19 +170,26 @@ if ($Phase -eq 'Create') {
     Write-Host "Allocated VHDX file bytes $((Get-Item .\metadata.vhdx).Length)"
     exit 0
 }
-if ((Get-Volume -DriveLetter V).FileSystemLabel -ne 'BloodDiskBench') { throw 'Missing test volume' }
 if ($apps.Count -ne 4) { throw 'Expected all four tools' }
-foreach ($name in $apps) {
-    Write-Host "WARM V:\ $name"
-    if (!(Measure-Job $name 'V:\' 600)) { throw "Incomplete warm-up for $name" }
+if ($env:BENCH_DRIVE -eq 'system') {
+    $target = 'C:\'
+    $first = @('wiz','bd','wds','ts')
+} elseif ($env:BENCH_DRIVE -eq 'virtual') {
+    if ((Get-Volume -DriveLetter V).FileSystemLabel -ne 'BloodDiskBench') { throw 'Missing test volume' }
+    $target = 'V:\'
+    $first = $apps
+} else { throw 'Expected a benchmark target' }
+foreach ($name in $first) {
+    Write-Host "WARM $target $name"
+    if (!(Measure-Job $name $target 1200)) { throw "Incomplete warm-up for $name" }
 }
 # A balanced Latin square. Each program follows every other program once.
 $positions = @(0,1,3,2)
 for ($i = 0; $i -lt 4; ++$i) {
-    Write-Host "ROUND V:\ $($i+1)"
+    Write-Host "ROUND $target $($i+1)"
     foreach ($position in $positions) {
         $name = $apps[($i + $position) % 4]
-        if (!(Measure-Job $name 'V:\' 300)) { throw "Incomplete scan for $name" }
+        if (!(Measure-Job $name $target 300)) { throw "Incomplete scan for $name" }
     }
 }
 exit 0

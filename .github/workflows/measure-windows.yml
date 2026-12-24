@@ -3,10 +3,18 @@ on:
   push:
     branches: [bench/windows-preview-1]
   workflow_dispatch:
+    inputs:
+      drive:
+        description: Target NTFS volume
+        type: choice
+        options: [virtual, system]
+        default: virtual
 permissions:
   contents: read
 jobs:
   measure:
+    env:
+      BENCH_DRIVE: ${{ inputs.drive || 'system' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -18,6 +26,7 @@ jobs:
       - name: Test the timing script and two TreeSize exports
         run: ./tools/windows-bench/run.ps1 CheckTrial
       - name: Create the 1 TB virtual NTFS volume and 4,302,539 entries
+        if: env.BENCH_DRIVE == 'virtual'
         run: ./tools/windows-bench/run.ps1 Create
       - name: Time four applications in balanced order
         run: ./tools/windows-bench/run.ps1 Measure
