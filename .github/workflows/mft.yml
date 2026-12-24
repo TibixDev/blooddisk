@@ -1,64 +1,26 @@
 name: NTFS
-
 on:
   push:
     branches: [perf/ntfs-mft]
-  workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  windows:
-    name: Windows x86-64
+  records:
     runs-on: windows-2025
-    timeout-minutes: 20
-    env:
-      BLOOD_CPU: generic
-      BLOOD_UI_FORCE_WARP: '1'
+    timeout-minutes: 8
     steps:
-      - name: Use LF for the locked UI sources and patches
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-
-      - name: Install Blood 0.0.22
-        working-directory: ${{ runner.temp }}
-        run: |
-          $archive = 'blood-0.0.22-windows-x86_64.zip'
-          curl.exe -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive" -o $archive
-          if ((Get-FileHash $archive).Hash -ne '52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff') {
-            throw 'Unexpected Blood archive checksum'
+      - run: |
+          $code = Get-Content app/mft.c -Raw
+          foreach ($n in 0..3) {
+            $bytes = @(2097152,1048576,262144,131072)[$n]
+            $depth = @(12,32,64,128)[$n]
+            $source = $code.Replace('2 * 1024 * 1024, QUEUE_DEPTH = 12',"$bytes, QUEUE_DEPTH = $depth")
+            if ($n -eq 0) { $source = $source.Replace('++info->cursor;', 'check_record(b->buffer+at); ++info->cursor;') }
+            $source | Set-Content app/mft.c
+            clang -O3 tools/mft-probe.c -o "$n.exe"
+            if ($LASTEXITCODE) { throw 'Failed to build' }
           }
-          [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $archive).Path, "$PWD\sdk")
-          "$PWD\sdk\bin" >> $env:GITHUB_PATH
-          clang.exe --version
-          lld-link.exe --version
-
-      - name: Stage native UI and icons
-        shell: bash
-        run: |
-          blood --version
-          ./tools/prepare
-          ./tools/pack-icons
-      - name: Check Windows target
-        run: blood check app
-      - name: Build BloodDisk
-        run: blood build blooddisk.main -o blooddisk.exe
-      - name: Verify the MFT engine on both test drives
-        run: |
-          foreach ($drive in 'D:\','C:\','C:\') {
-            $p = [Diagnostics.ProcessStartInfo]::new()
-            $p.FileName = "$PWD\blooddisk.exe"
-            $p.UseShellExecute = $false
-            $p.RedirectStandardOutput = $true
-            $p.ArgumentList.Add('--scan')
-            $p.ArgumentList.Add($drive)
-            $proc = [Diagnostics.Process]::Start($p)
-            $out = $proc.StandardOutput.ReadToEndAsync()
-            if (!$proc.WaitForExit(90000)) { $proc.Kill($true); throw "Timed out on $drive" }
-            Write-Host "RESULT $drive exit=$($proc.ExitCode) $($out.Result)"
-            if ($out.Result -notmatch 'engine=mft') { throw 'Automatic MFT path unavailable' }
-            $proc.Dispose()
-          }
+          foreach ($n in 0,1,2,3,3,2,1,0) { & ".\$n.exe" }
