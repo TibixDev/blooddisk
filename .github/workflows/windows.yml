@@ -10,6 +10,10 @@ on:
         description: Compare full NTFS scans with WizTree on disposable Windows runners
         type: boolean
         default: false
+      wiztree_first:
+        description: Run WizTree first in the initial pair
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -106,4 +110,4 @@ jobs:
       - name: Compare BloodDisk with WizTree
         run: |
           Expand-Archive dist/blooddisk-windows-x86_64.zip -DestinationPath dist
-          ./tools/ntfs/measure.ps1 -Drive ${{ matrix.drive }} -Exe dist/blooddisk-windows-x86_64/BloodDisk.exe
+          ./tools/ntfs/measure.ps1 -Drive ${{ matrix.drive }} -Exe dist/blooddisk-windows-x86_64/BloodDisk.exe -WizTreeFirst:${{ inputs.wiztree_first && '$true' || '$false' }}

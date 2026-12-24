@@ -124,12 +124,13 @@ static bool ntfs_decode(uint8_t *r, unsigned len, uint64_t index, NtfsBatch *b) 
             if (!wof_stream(a, name)) continue;
         }
         if (a[8]) {
-            if (type != 0x80 || span < 64) return false;
+            if (type != 0x80 || span < 64 || nt16(a + 32) < 64 || nt16(a + 32) >= span) return false;
             if (nt64(a + 16)) continue; // Only the first extent contains sizes.
             bool physical = (nt16(a + 12) & 0x8001) != 0; // sparse or compressed
             if (physical && (span < 72 || nt16(a + 32) < 72)) return false;
             uint64_t disk = nt64(a + (physical ? 64 : 40)), size = nt64(a + 48);
             if (size > INT64_MAX || disk > INT64_MAX) return false;
+            if (first->flags & (backing ? NTFS_BACKING : NTFS_DATA)) return false;
             if (backing) {
                 first->backing = disk;
                 first->flags |= NTFS_BACKING;
@@ -150,9 +151,11 @@ static bool ntfs_decode(uint8_t *r, unsigned len, uint64_t index, NtfsBatch *b) 
             if (bytes < 36) return false;
             if (nt32(v + 32) & 0x400) first->flags |= NTFS_REPARSE;
         } else if (backing) {
+            if (first->flags & NTFS_BACKING) return false;
             first->backing = (bytes + 7u) & ~7u;
             first->flags |= NTFS_BACKING;
         } else if (type == 0x80) {
+            if (first->flags & NTFS_DATA) return false;
             first->size = bytes;
             first->disk = (bytes + 7u) & ~7u;
             first->flags |= NTFS_DATA;

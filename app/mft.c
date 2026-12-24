@@ -12,6 +12,7 @@ enum { BLOCK_BYTES = 2 * 1024 * 1024, QUEUE_DEPTH = 12 };
 typedef struct {
     uint64_t handle, records, cursor, rows, bytes;
 } MftInfo;
+_Static_assert(sizeof(MftInfo) == 40 && sizeof(NtfsRow) == 48, "MFT ABI must match windows.blood");
 
 typedef struct {
     OVERLAPPED io;
@@ -159,6 +160,7 @@ int32_t bd_win_mft_open(const char *root, size_t len, uint64_t serial, uint64_t 
     if (file == INVALID_HANDLE_VALUE) goto failed;
     BY_HANDLE_FILE_INFORMATION info;
     bool ok = GetFileInformationByHandle(file, &info) && info.dwVolumeSerialNumber == serial &&
+              info.nFileIndexLow == 0 && (info.nFileIndexHigh & 0xffff) == 0 &&
               map_mft(m, file, v);
     CloseHandle(file);
     if (!ok) goto failed;

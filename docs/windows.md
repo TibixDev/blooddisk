@@ -26,19 +26,51 @@ Get-FileHash .\blooddisk-windows-x86_64.zip -Algorithm SHA256
 ## Scan results
 
 The location list shows local drives with drive letters. Press **F5** to update the list.
-The scanner reads file sizes and file IDs in groups from Windows directory records.
-It counts each hard link as a name and adds the file size only once.
+Preview 1 reads file sizes and file IDs in groups from Windows directory records.
+BloodDisk counts each hard link as a name and adds the file size only once.
 
 - This preview targets local NTFS drives. Network shares and other file systems have not been tested.
 - **Links** includes junctions, symbolic links and other reparse points, such as cloud placeholders. BloodDisk does not descend into them during a scan.
 - Windows can deny access to protected folders. Select the error count to see where the scan stopped.
-- The [performance results](../performance.md) are for Linux. Windows uses a different file system interface.
+- The [Linux performance results](../performance.md) use a different file system interface.
 
 To print a summary without a window, open PowerShell in the extracted folder and run this command.
 
 ```powershell
 .\BloodDisk.exe --scan "$env:USERPROFILE" | Out-Host
 ```
+
+## Fast NTFS scans in the development build
+
+The development build can read the NTFS master file table (MFT) directly.
+Preview 1 does not include this feature.
+
+1. Use a build from this branch. Extract the ZIP.
+2. Right-click `BloodDisk.exe` and select **Run as administrator**.
+3. Select a local NTFS drive such as `C:\` and select **Scan here**.
+
+The progress bar shows how many records BloodDisk has read. BloodDisk then builds the folder tree.
+An elevated scan can show file names in protected folders. File actions still use Windows access checks.
+
+BloodDisk never requests administrator rights. You can open it as a standard user.
+For a folder scan, or if Windows denies volume access, BloodDisk reads directories.
+It also uses this method if the NTFS format is unsupported, the table is too large for available memory,
+or a record fails validation. A scan reads current metadata each time. BloodDisk saves no file index on disk.
+
+To check which scanner ran, use PowerShell in the extracted folder.
+The summary shows `engine=mft` or `engine=directory`.
+
+```powershell
+.\BloodDisk.exe --scan 'C:\' | Out-Host
+```
+
+Set `$env:BLOODDISK_MFT = '0'` to force directory scans in this PowerShell session.
+Use `Remove-Item Env:BLOODDISK_MFT` to restore automatic selection.
+
+Both scanners treat junctions and symbolic links as leaves. The MFT scanner uses the compressed stream
+for files that use Windows Overlay Filter compression. It omits NTFS metadata files and other alternate
+data streams. Windows also uses space for the file system itself, so the file total can differ from used space.
+If files change during a scan, scan again to update the results.
 
 ## File actions
 

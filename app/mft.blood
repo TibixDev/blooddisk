@@ -19,7 +19,6 @@ priv const MFT_VISITED: u16 = 512
 priv struct MftSlot {
     priv disk: u64 = 0
     priv size: u64 = 0
-    priv backing: u64 = 0
     priv head: u32 = 0
     priv sequence: u16 = 0
     priv flags: u16 = 0
@@ -37,12 +36,15 @@ priv struct MftName {
 priv struct MftIndex {
     priv slots: Vec<MftSlot>
     priv names: Vec<MftName>
+    priv backing: Vec<(u32, u64)> = []
     priv directories: u64 = 0
     priv excluded: Vec<u32> = []
 }
 
 priv fn new_index(count: u64) -> MftIndex {
-    MftIndex { slots: Vec.filled<MftSlot>(count, MftSlot {}), names: Vec.with_capacity(count) }
+    // Hard links can make the name count slightly larger than the MFT.
+    // Leave room for them without copying the entire vector near EOF.
+    MftIndex { slots: Vec.filled<MftSlot>(count, MftSlot {}), names: Vec.with_capacity(count + count / 16) }
 }
 
 // Extensions can precede their base. Keep stream sizes in the slot and
@@ -63,7 +65,7 @@ priv fn index_batch(mut index: MftIndex, rows: [WinMftRow], offset: u64) -> bool
             slots[rec].disk = row.disk
             slots[rec].size = row.size
         }
-        if (row.flags & MFT_BACKING) != 0 { slots[rec].backing = row.backing }
+        if (row.flags & MFT_BACKING) != 0 { index.backing.push((rec.to_u32(), row.backing)) }
         if (row.flags & MFT_INTERNAL) != 0 { index.excluded.push(rec.to_u32()) }
         if (row.flags & MFT_DIR) != 0 { index.directories += 1 }
         if row.length == 0 { continue }
@@ -105,6 +107,12 @@ priv fn excluded_names(mut index: MftIndex) -> u64 {
 // Expanding the directories in node order produces contiguous siblings and
 // parent-before-child order without sorting, per-path allocations or recursion.
 priv fn expand_index(mut tree: Tree, mut index: MftIndex, stop: std.sync.Atomic<bool>, meter: Meter) -> bool {
+    // Only WOF files use this stream. Resolve it once after all extensions
+    // arrive, keeping ordinary slots at 24 bytes each.
+    for (record, disk) in index.backing {
+        let rec = record.to_u64()
+        if (index.slots[rec].flags & (MFT_WOF | MFT_DIR)) == MFT_WOF { index.slots[rec].disk = disk }
+    }
     tree.nodes.reserve(index.names.len())
     tree.folders.reserve(index.directories)
     let parent: u64 = 0
@@ -138,7 +146,7 @@ priv fn expand_index(mut tree: Tree, mut index: MftIndex, stop: std.sync.Atomic<
                     tree.duplicates += 1
                 } else {
                     if kind != .Directory {
-                        n.disk = if compressed { slot.backing } else { slot.disk }
+                        n.disk = slot.disk
                         n.apparent = slot.size
                         if (slot.flags & MFT_SHARED) != 0 { n.status = .Shared }
                     }

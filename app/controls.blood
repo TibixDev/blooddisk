@@ -246,7 +246,8 @@ priv fn status_item(mut v: ui.View<Msg>, s: State, hovered: Hover, room: f32) {
 pub fn bottom_bar(mut v: ui.View<Msg>, s: State, hovered: Hover, width: f32) {
     let warnings = s.tree.errors + s.tree.skipped
     let scan_time = elapsed(s.tree.elapsed)
-    let duration = if warnings > 0 { scan_time } else { "Scanned in $scan_time" }
+    let duration = if s.tree.mft { "MFT scan · $scan_time" }
+        else if warnings > 0 { scan_time } else { "Scanned in $scan_time" }
     let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
     let status = if warnings > 0 { issue_summary(s.tree) } else { "" }
     let issue_width = if warnings > 0 { v.measure_text(status, font) + 40.0 } else { 0.0 }

@@ -1,5 +1,5 @@
 # Windows-only. No individual file names or reports leave the runner.
-param([ValidateSet('system', 'virtual')][string]$Drive, [string]$Exe)
+param([ValidateSet('system', 'virtual')][string]$Drive, [string]$Exe, [switch]$WizTreeFirst)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) { throw 'Expected an ephemeral runner' }
 $binary = (Resolve-Path -LiteralPath $Exe).Path
@@ -29,7 +29,7 @@ if ($Drive -eq 'virtual') {
     Write-Host "BASE $base"
     if ($LASTEXITCODE -ne 0 -or $base -notmatch 'engine=mft ') { throw 'No direct NTFS access' }
     $initial = Read-Metrics $base
-    $expected = @{ apparent=881889354496L; files=3860073; dirs=409571; links=32895; special=0; errors=0; skipped=0; duplicates=121980 }
+    $expected = @{ disk=133156880; apparent=881889354496L; files=3860073; dirs=409571; links=32895; special=0; errors=0; skipped=0; duplicates=121980 }
     Add-Type -Path "$PSScriptRoot\Corpus.cs"
     [Corpus]::Build($target)
 }
@@ -95,6 +95,6 @@ function Measure-Scan([string]$App,[int]$Round) {
 }
 # One first pass per tool. Alternate the order of six warm pairs.
 foreach ($round in 0..6) {
-    $order = if ($round % 2 -eq 0) { 'bd', 'wiz' } else { 'wiz', 'bd' }
+    $order = if (($round % 2 -eq 0) -xor $WizTreeFirst.IsPresent) { 'bd', 'wiz' } else { 'wiz', 'bd' }
     foreach ($app in $order) { Measure-Scan $app $round }
 }
