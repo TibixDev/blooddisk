@@ -5,8 +5,8 @@ namespace blooddisk
 // for a whole filesystem or a rescan of the same root.
 @derive(Copy)
 pub struct Progress {
-    pub records_total: u64 = 0
-    pub records_read: u64 = 0
+    pub records_total: u32 = 0
+    pub records_read: u32 = 0
     pub items: u64 = 0
     pub disk: u64 = 0
     pub folders: u64 = 1
@@ -17,8 +17,8 @@ pub struct Progress {
 }
 
 pub fn Progress.read(mut p: Progress, meter: Meter) {
-    p.records_total = meter.records_total.load(.Relaxed)
-    p.records_read = meter.records_read.load(.Relaxed)
+    p.records_total = meter.records_total.load(.Relaxed).to_u32()
+    p.records_read = meter.records_read.load(.Relaxed).to_u32()
     p.items = meter.items.load(.Relaxed)
     p.disk = meter.allocated.load(.Relaxed)
     p.finished = meter.finished.load(.Relaxed)
@@ -37,7 +37,7 @@ pub fn Progress.fraction(p: Progress) -> f64 {
 pub fn Progress.caption(p: Progress) -> str {
     if p.records_total > 0 {
         if p.records_read == p.records_total { return "Building the folder tree" }
-        return "NTFS · ${grouped(p.records_read)} of ${grouped(p.records_total)} records"
+        return "NTFS · ${grouped(p.records_read.to_u64())} of ${grouped(p.records_total.to_u64())} records"
     }
     if p.prior_items > 0 { return "Based on the previous scan" }
     if p.used > 0 { return "Of ${format_size(p.used)} used on disk" }
@@ -85,7 +85,7 @@ pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
     let title = match s.removal {
         .Some(Removal { kind: .Permanent, .. }) => "Deleting permanently"
         .Some(_) => if std.os.windows() { "Moving to the Recycle Bin" } else { "Moving to Trash" }
-        .None => "Scanning folders"
+        .None => if p.records_total > 0 { "Scanning drive" } else { "Scanning folders" }
     }
     v.col("scan", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
         logo(mut v, s, 62.0)
@@ -101,7 +101,8 @@ pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
         }
         if s.removal.is_none() {
             v.row("measure", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
-                label(mut v, "bytes", format_size(p.disk), 16.0, ui.FACE_SEMIBOLD, WHITE)
+                let measure = if p.records_total > 0 { "Master file table" } else { format_size(p.disk) }
+                label(mut v, "bytes", measure, 16.0, ui.FACE_SEMIBOLD, WHITE)
                 v.space()
                 let count = if p.items == 1 { "1 item found" } else { "${grouped(p.items)} items found" }
                 label(mut v, "items", count, 13.0, ui.FACE_MEDIUM, INK)
@@ -130,4 +131,11 @@ pub fn progress_view(mut v: ui.View<Msg>, s: State, width: f32) {
             }
         }
     }
+}
+
+test "MFT progress uses records and leaves time for aggregation" {
+    let p = Progress { records_read: 125, records_total: 500, prior_items: 3, items: 300, used: 400 }
+    assert p.fraction() == 0.25 && p.caption() == "NTFS · 125 of 500 records"
+    p.records_read = 500
+    assert p.fraction() == 0.99 && p.caption() == "Building the folder tree"
 }

@@ -57,6 +57,9 @@ jobs:
           blood --version
           make check
           make test
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            tools/ntfs/records.c -o "$RUNNER_TEMP/records"
+          "$RUNNER_TEMP/records"
 
       - name: Build and test the Linux archive
         run: make check-package

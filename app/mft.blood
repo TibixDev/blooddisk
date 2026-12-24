@@ -241,3 +241,53 @@ test "MFT rejects stale parent sequences, reused records and out-of-range refere
     tree.append(Node { ino: 0x5000000000005 })
     assert !expand_index(mut tree, mut valid, std.sync.Atomic.new(false), Meter {})
 }
+
+test "MFT counts compact files from their backing stream and ignores unrelated streams" {
+    let index = new_index(32)
+    let rows = [
+        WinMftRow { id: 16, backing: 4096, flags: MFT_BACKING }
+        WinMftRow { id: 16, parent: 5, length: 1, size: 40000, flags: MFT_BASE | MFT_DATA | MFT_REPARSE }
+        WinMftRow { id: 16, flags: MFT_WOF }
+        WinMftRow { id: 17, parent: 5, offset: 1, length: 1, size: 1, disk: 8, flags: MFT_BASE | MFT_DATA }
+        WinMftRow { id: 17, backing: 8192, flags: MFT_BACKING }
+    ]
+    assert index_batch(mut index, rows, 0)
+    let tree = Tree { root: "C:\\" }
+    tree.append(Node { ino: 5 })
+    tree.names.push_str("ab")
+    assert expand_index(mut tree, mut index, std.sync.Atomic.new(false), Meter {})
+    aggregate(mut tree)
+    assert tree.nodes[0].disk == 4104 && tree.nodes[0].apparent == 40001
+    assert tree.folder(0).files == 2 && tree.folder(0).links == 0
+}
+
+test "MFT excludes metadata and reparse descendants but reports detached names" {
+    let index = new_index(32)
+    let rows = [
+        WinMftRow { id: 16, flags: MFT_INTERNAL | MFT_BASE | MFT_DIR }
+        WinMftRow { id: 17, parent: 16, length: 1, flags: MFT_BASE | MFT_DIR }
+        WinMftRow { id: 18, parent: 17, length: 1, flags: MFT_BASE }
+        WinMftRow { id: 19, parent: 5, length: 1, flags: MFT_BASE | MFT_DIR | MFT_REPARSE }
+        WinMftRow { id: 20, parent: 19, length: 1, flags: MFT_BASE }
+        WinMftRow { id: 21, parent: 22, length: 1, flags: MFT_BASE }
+    ]
+    assert index_batch(mut index, rows, 0)
+    let tree = Tree { root: "C:\\" }
+    tree.append(Node { ino: 5 })
+    tree.names.push_str("a")
+    assert expand_index(mut tree, mut index, std.sync.Atomic.new(false), Meter {})
+    assert tree.nodes.len() == 2 && tree.nodes[1].kind == .Link
+    assert tree.skipped == 1 && tree.nodes[0].status == .Incomplete && tree.issues[0].skipped == 1
+}
+
+test "MFT stops expansion on cancellation and rejects duplicate bases or streams" {
+    let index = new_index(32)
+    let row = WinMftRow { id: 16, parent: 5, length: 1, flags: MFT_BASE | MFT_DATA }
+    assert index_batch(mut index, [row], 0)
+    assert !index_batch(mut index, [row], 0)
+    assert !index_batch(mut index, [WinMftRow { id: 16, flags: MFT_DATA }], 0)
+    let tree = Tree { root: "C:\\" }
+    tree.append(Node { ino: 5 })
+    assert !expand_index(mut tree, mut index, std.sync.Atomic.new(true), Meter {})
+    assert tree.nodes.len() == 1
+}
